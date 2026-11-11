@@ -80,7 +80,7 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // NEW: project-wise staff payments  (doc id = staffId_projectId)
+    // project-wise staff payments  (doc id = staffId_projectId)
     // Admin / full-access: everything. A staff member can read ONLY their own records
     // and can only change the "entries" list (add expenses) - never the agreed amount or owner.
     match /staffPay/{id} {
@@ -93,13 +93,13 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['entries']));
     }
 
-    // NEW: agreed amounts per staff + project. ADMIN ONLY - staff and clients can never read these.
+    // agreed amounts per staff + project. ADMIN ONLY - staff and clients can never read these.
     match /staffPayAmt/{id} { allow read, write: if isAdmin(); }
 
-    // NEW: activity log - who did what and when. Only admins read it.
-    // Admin and staff can add records (as themselves); nobody can edit or delete them.
+    // activity log - who did what and when.
+    // ONLY the owner can read it (full-access staff cannot). Admin and staff can add records (as themselves); nobody can edit or delete them.
     match /activity/{id} {
-      allow read: if isAdmin();
+      allow read: if isOwner();
       allow create: if isAdmin() || (staffOn() && request.resource.data.by == request.auth.uid);
       allow update, delete: if false;
     }

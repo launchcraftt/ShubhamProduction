@@ -1,7 +1,7 @@
 /* =========================================================
    SHUBHAM PRODUCTION — Client, Staff & Admin Portal (login.html)
    login screen -> client portal / staff portal / admin dashboard
-   v2: completed events, staff project-wise payments, activity log
+   v3: event copy, owner-only activity log, branded login poster, Excel export
    ========================================================= */
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,updatePassword,deleteUser,GoogleAuthProvider,linkWithPopup,reauthenticateWithPopup,setPersistence,browserSessionPersistence,browserLocalPersistence} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -12,7 +12,7 @@ const firebaseConfig={apiKey:"AIzaSyDKAU2yXKvGUV6EvO1xrPp2MGP_IpUkYqo",authDomai
 /* ============================= */
 
 /* ====== GOOGLE REVIEW LINK ====== */
-const REVIEW_URL='https://g.page/r/PASTE_YOUR_REVIEW_LINK/review';
+const REVIEW_URL='https://g.page/r/CTDVqNjkEzPqECE/review';
 /* ================================ */
 
 const $=s=>document.querySelector(s),IDLE=5*60*1000,LAST='sp_last';
@@ -93,7 +93,8 @@ function adminListen(full){
   listen(collection(fs,'staffRequests'),s=>db.reqs=mapDocs(s));
   listen(collection(fs,'staffPay'),s=>{db.staffPay=mapDocs(s);queueMig()});
   listen(collection(fs,'staffPayAmt'),s=>{db.spAmt={};s.docs.forEach(x=>db.spAmt[x.id]=+x.data().total||0);queueMig()});
-  listen(query(collection(fs,'activity'),orderBy('at','desc'),limit(400)),s=>db.activity=mapDocs(s));
+  /* activity log: ONLY the owner can read it (full-access staff cannot) */
+  if(!full)listen(query(collection(fs,'activity'),orderBy('at','desc'),limit(400)),s=>db.activity=mapDocs(s));
   listen(doc(fs,'config','studio'),s=>db.studio=s.data()||null);
 }
 const listenTwo=(name,key,uid,f1,f2)=>{const r={a:[],b:[]},set=()=>{const m=new Map();[...r.a,...r.b].forEach(x=>m.set(x.id,x));db[key]=[...m.values()]};
@@ -170,7 +171,7 @@ const projCard=(p,adm)=>{const x=pay(p),pc=x.total?Math.min(100,Math.round(x.pai
 /* m: 0 = client view, 1 = admin, 2 = staff (no prices, no client contact) */
 const evCard=(e,m)=>{const d=e.date?new Date(e.date+'T00:00'):null,dn=isDone(e);
   const sub=m===1?esc(e.clientName||cname(e.clientId))+' · '+esc(e.projectTitle||pname(e.projectId)):m===2?esc(e.clientName||'')+' · '+esc(e.projectTitle||''):esc(pname(e.projectId));
-  return`<article class="card ev ${dn?'done':''}"><div class="date">${d?`<b>${d.getDate()}</b><span>${d.toLocaleString('en-IN',{month:'short'})}</span>`:''}</div><div class="ev-b">${e.side?`<div class="sidebadge">${esc(e.side)}</div>`:''}<div class="card-h"><div><h3>${esc(e.type)}</h3><small>${sub}</small></div>${dn?`<span class="pill ok done-pill">${ico('circle-check')} Completed</span>`:stPill(e.status)}</div><div class="meta">${e.evDetails&&e.evDetails.length?kvl('Schedule',schedText(e)):kv('Time',[fmt12(e.time),fmt12(e.endTime)].filter(Boolean).join(' – '))}${kv('Venue',e.place)}${kvl('Team',e.team)}${kv('Team members',e.teamNames)}${kv('Coordinator',coordOf(e))}${kv('On-site contact',e.contact)}</div>${e.notes?`<p>${esc(e.notes)}</p>`:''}${m===1?`<div class="row-actions">${btn('es',e.id,'Share','share-nodes')}${btn('ee',e.id,'Edit','pen')}${btn('ed',e.id,'Delete','trash')}</div>`:''}</div></article>`};
+  return`<article class="card ev ${dn?'done':''}"><div class="date">${d?`<b>${d.getDate()}</b><span>${d.toLocaleString('en-IN',{month:'short'})}</span>`:''}</div><div class="ev-b">${e.side?`<div class="sidebadge">${esc(e.side)}</div>`:''}<div class="card-h"><div><h3>${esc(e.type)}</h3><small>${sub}</small></div>${dn?`<span class="pill ok done-pill">${ico('circle-check')} Completed</span>`:stPill(e.status)}</div><div class="meta">${e.evDetails&&e.evDetails.length?kvl('Schedule',schedText(e)):kv('Time',[fmt12(e.time),fmt12(e.endTime)].filter(Boolean).join(' – '))}${kv('Venue',e.place)}${kvl('Team',e.team)}${kv('Team members',e.teamNames)}${kv('Coordinator',coordOf(e))}${kv('On-site contact',e.contact)}</div>${e.notes?`<p>${esc(e.notes)}</p>`:''}${m===1?`<div class="row-actions">${btn('ec',e.id,'Copy','copy')}${btn('es',e.id,'Share','share-nodes')}${btn('ee',e.id,'Edit','pen')}${btn('ed',e.id,'Delete','trash')}</div>`:''}</div></article>`};
 const payLog=(ps,adm)=>{const r=ps.flatMap(p=>(p.payments||[]).map(x=>({...x,p:p.title}))).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
   return r.length?`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Project</th><th>Amount</th><th>Mode</th><th>Note</th>${adm?'<th>Recorded by</th>':''}</tr></thead><tbody>${r.map(x=>`<tr><td>${esc(x.date)}</td><td>${esc(x.p)}</td><td><b>${inr(x.amount)}</b></td><td>${esc(x.mode)}</td><td>${esc(x.note)}</td>${adm?`<td>${x.by?`${esc(x.by)}<br><small>${fmtAt(x.at)}</small>`:'—'}</td>`:''}</tr>`).join('')}</tbody></table></div>`:empty('No payments recorded yet.','receipt')};
 const groupByDate=l=>{const g=[];l.forEach(e=>{const k=e.date||'',last=g[g.length-1];if(last&&last.d===k)last.a.push(e);else g.push({d:k,a:[e]})});return g};
@@ -361,6 +362,12 @@ const saveE=(d,id)=>{const p=db.projects.find(x=>x.id===d.projectId);if(!p)throw
   return r.then(v=>{logAct((id?'Updated':'Added')+' event — '+x.type+' ('+x.projectTitle+') · '+fmtDay(x.date)+' · '+x.status,{clientId:x.clientId,projectId:x.projectId,kind:'event'});return v})};
 const addEvent=(pre={})=>db.projects.length?form('New event',evF(),{types:['Wedding'],status:'Pending',side:'Both sides',...pre},d=>saveE(d)):toast('Create a project first');
 const editEvent=e=>{const v={...e,types:etypes(e),evDetails:e.evDetails||etypes(e).map((t,i)=>({type:t,time:i?'':(e.time||''),hours:'',details:''}))};form('Edit event',evF(),v,d=>saveE(d,e.id))};
+/* copy an event: opens the New-event form with everything filled in. Only the date is cleared. */
+const dupEvent=e=>{if(!e)return;
+  const ev=(e.evDetails&&e.evDetails.length?e.evDetails:etypes(e).map((t,i)=>({type:t,time:i?'':(e.time||''),hours:'',details:''}))).map(r=>({...r}));
+  const v={...e,types:etypes(e),evDetails:ev,date:'',status:'Pending'};delete v.id;
+  form('Copy event — pick new date & edit',evF(),v,d=>saveE(d));
+  toast('Event copied. Choose the new date and change whatever you need.')};
 const delEvent=id=>{const e=db.events.find(z=>z.id===id)||{};return confirm('Delete this event?')&&deleteDoc(doc(fs,'events',id)).then(()=>logAct('Deleted event — '+(e.type||'')+' · '+fmtDay(e.date),{clientId:e.clientId,projectId:e.projectId,kind:'event'})).catch(x=>toast(nice(x)))};
 
 /* share an event: builds a WhatsApp-ready message the admin can edit, then send anywhere */
@@ -424,9 +431,70 @@ const editClient=c=>{const old=db.secrets[c.id];form('Edit client',CF(1),{...c,p
 const delClient=async c=>{if(!confirm('This deletes the client and the projects only they own. Projects shared with other clients are kept. Continue?'))return;
   try{await withSecondary(async a=>{const u=await signInWithEmailAndPassword(a,em(c.phone),db.secrets[c.id]);await deleteUser(u.user)}).catch(()=>{});
     const w=writeBatch(fs);db.projects.filter(p=>owners(p).includes(c.id)).forEach(p=>{const o=owners(p).filter(i=>i!==c.id);if(o.length)w.update(doc(fs,'projects',p.id),{ownerIds:o,clientId:o[0]});else{db.events.filter(e=>e.projectId===p.id).forEach(e=>w.delete(doc(fs,'events',e.id)));db.staffPay.filter(z=>z.projectId===p.id).forEach(z=>{w.delete(doc(fs,'staffPay',z.id));w.delete(doc(fs,'staffPayAmt',z.id))});w.delete(doc(fs,'projects',p.id))}});db.deliveries.filter(x=>x.clientId===c.id).forEach(x=>w.delete(doc(fs,'deliveries',x.id)));w.delete(doc(fs,'clients',c.id));w.delete(doc(fs,'clientSecrets',c.id));await w.commit();logAct('Deleted client — '+c.name,{kind:'client'});view='clients';render()}catch(x){toast(nice(x))}};
+
+/* ---------- branded login poster (PNG) ---------- */
+async function loginCardBlob(c,pw,staff){
+  try{await Promise.all([document.fonts.load('700 64px "Playfair Display"'),document.fonts.load('italic 600 64px "Playfair Display"'),document.fonts.load('500 30px Inter'),document.fonts.load('700 24px Inter')])}catch{}
+  const logo=await new Promise(r=>{const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src='img/logo-white.png'});
+  const W=1080,P=72,cv=document.createElement('canvas'),x=cv.getContext('2d'),SERIF='"Playfair Display",Georgia,serif',SANS='Inter,Arial,sans-serif',G='#7a9d6e',GD='#4f8a45';
+  cv.width=W;
+  const ls=v=>{if('letterSpacing' in x)x.letterSpacing=v};
+  const wrap=(t,font,mw)=>{x.font=font;const out=[];String(t).split('\n').forEach(par=>{let line='';par.split(' ').forEach(w=>{const tr=line?line+' '+w:w;if(x.measureText(tr).width>mw&&line){out.push(line);line=w}else line=tr});out.push(line)});return out};
+  const rr=(X,Y,w,h,r)=>{x.beginPath();x.moveTo(X+r,Y);x.arcTo(X+w,Y,X+w,Y+h,r);x.arcTo(X+w,Y+h,X,Y+h,r);x.arcTo(X,Y+h,X,Y,r);x.arcTo(X,Y,X+w,Y,r);x.closePath()};
+  const phone=(db.studio&&db.studio.phone)||'+91 88023 89087';
+  const rows=[['Mobile number · Login ID',String(c.phone||''),46,1],['Password',String(pw||''),46,1],['Portal website',PAGE.replace(/^https?:\/\//,''),27,0]];
+  const feats=staff?['Your assigned events, venues & timings','Your payments & expenses, always updated','Message the studio any time']:['Event schedule, venues & team details','Live payment tracker — paid & pending','Your photos & films, one tap away'];
+  const layout=draw=>{
+    let y=84;
+    if(draw){x.fillStyle='#0d0d0d';x.fillRect(0,0,W,cv.height);
+      let g=x.createRadialGradient(170,240,0,170,240,640);g.addColorStop(0,'rgba(122,157,110,.30)');g.addColorStop(1,'rgba(122,157,110,0)');x.fillStyle=g;x.fillRect(0,0,W,cv.height);
+      g=x.createRadialGradient(W-40,cv.height-140,0,W-40,cv.height-140,560);g.addColorStop(0,'rgba(122,157,110,.20)');g.addColorStop(1,'rgba(122,157,110,0)');x.fillStyle=g;x.fillRect(0,0,W,cv.height);
+      x.fillStyle=G;x.fillRect(0,0,W,12);x.textBaseline='alphabetic'}
+    if(logo){const asp=logo.naturalWidth/logo.naturalHeight,w=Math.min(76*asp,520),h=w/asp;if(draw)x.drawImage(logo,P,y,w,h);y+=h+22}
+    else{y+=34;if(draw){x.font=`700 34px ${SANS}`;x.fillStyle='#fff';ls('7px');x.fillText('SHUBHAM PRODUCTION',P,y);ls('0px')}y+=22}
+    if(draw){x.font=`600 20px ${SANS}`;x.fillStyle=G;ls('5px');x.fillText('WEDDING PHOTOGRAPHY & FILMS',P,y+20);ls('0px')}
+    y+=20+80;
+    if(draw){x.font=`700 22px ${SANS}`;x.fillStyle=G;ls('5px');x.fillText(staff?'STAFF PORTAL · PRIVATE LOGIN':'CLIENT PORTAL · PRIVATE LOGIN',P,y);ls('0px')}
+    y+=86;if(draw){x.font=`700 78px ${SERIF}`;x.fillStyle='#fff';x.fillText('Welcome,',P,y)}
+    wrap(String(c.name||'').trim(),`italic 600 78px ${SERIF}`,W-2*P).forEach(l=>{y+=92;if(draw){x.font=`italic 600 78px ${SERIF}`;x.fillStyle=G;x.fillText(l,P,y)}});
+    y+=26;
+    wrap('Your private login details are below. Please keep them safe and do not share them with anyone.',`500 28px ${SANS}`,W-2*P).forEach(l=>{y+=42;if(draw){x.font=`500 28px ${SANS}`;x.fillStyle='rgba(255,255,255,.72)';x.fillText(l,P,y)}});
+    y+=44;
+    const rh=rows.map(r=>{const ln=wrap(r[1],`700 ${r[2]}px ${SANS}`,W-2*P-110);return{ln,bh:22+ln.length*(r[2]+14)}});
+    const total=44+rh.reduce((a,r)=>a+30+r.bh+28,0)+8,cy=y;
+    if(draw){x.fillStyle='#fff';rr(P,cy,W-2*P,total,28);x.fill()}
+    let yy=cy+44;
+    rows.forEach((r,i)=>{const h=rh[i];
+      if(draw){x.font=`700 20px ${SANS}`;x.fillStyle=GD;ls('3px');x.fillText(r[0].toUpperCase(),P+36,yy+14);ls('0px');
+        if(r[3]){x.fillStyle='#eef5ea';rr(P+36,yy+30,W-2*P-72,h.bh,14);x.fill()}
+        x.font=`700 ${r[2]}px ${SANS}`;x.fillStyle=r[3]?'#0d0d0d':'#555';
+        h.ln.forEach((l,k)=>x.fillText(l,P+54,yy+30+2+(r[2]+14)*(k+1)))}
+      yy+=30+h.bh+28});
+    y=cy+total+66;
+    if(draw){x.font=`700 20px ${SANS}`;x.fillStyle=G;ls('4px');x.fillText('WHAT YOU CAN DO HERE',P,y);ls('0px')}
+    feats.forEach(t=>{y+=62;if(draw){x.fillStyle=G;x.beginPath();x.arc(P+18,y-10,17,0,Math.PI*2);x.fill();
+      x.strokeStyle='#0d0d0d';x.lineWidth=4;x.lineCap='round';x.lineJoin='round';x.beginPath();x.moveTo(P+9,y-10);x.lineTo(P+16,y-3);x.lineTo(P+28,y-18);x.stroke();
+      x.font=`500 30px ${SANS}`;x.fillStyle='rgba(255,255,255,.88)';x.fillText(t,P+58,y)}});
+    y+=48;if(draw){x.fillStyle='rgba(255,255,255,.18)';x.fillRect(P,y,W-2*P,2)}
+    y+=58;if(draw){x.font=`500 26px ${SANS}`;x.fillStyle='rgba(255,255,255,.82)';x.fillText('Need help? WhatsApp us on '+phone,P,y)}
+    y+=40;if(draw){x.font=`500 22px ${SANS}`;x.fillStyle=G;x.fillText('Shubham Production  ·  Sector 31, Faridabad, Haryana',P,y)}
+    return y+84};
+  cv.height=layout(false);layout(true);
+  return new Promise(r=>cv.toBlob(r,'image/png'))
+}
 const shareLogin=(c,pw,staff)=>{const n=String(c.altPhone||c.phone).replace(/\D/g,'').slice(-10);
   const msg=`Hello ${c.name}, your Shubham Production ${staff?'staff':'client'} portal login:\nWebsite: ${PAGE}\nMobile: ${c.phone}\nPassword: ${pw}\n${staff?'You can see your assigned events here and message the studio.':'You can see your events, payments and delivery link here.'}`;
-  window.open('https://wa.me/91'+n+'?text='+encodeURIComponent(msg),'_blank','noopener')};
+  popup('Share login',`<img class="sprev" id="spv" alt="Login card preview"><label>Message (optional, you can edit)</label><textarea id="sm" rows="6">${esc(msg)}</textarea>`,`<button type="button" class="btn outline" id="sc">${ico('copy','regular')} Copy text</button><button type="button" class="btn outline" id="sw">${ico('whatsapp','brands')} WhatsApp text</button><button type="button" class="btn outline" id="sd" disabled>${ico('download')} Save image</button><button type="button" class="btn btn-gold" id="ss" disabled>${ico('share-nodes')} Share poster</button>`);
+  const txt=()=>$('#sm').value;let blob=null;const name='login-'+String(c.name||'card').replace(/\W+/g,'-')+'.png';
+  const save=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()};
+  loginCardBlob(c,pw,staff).then(b=>{blob=b;$('#spv').src=URL.createObjectURL(b);$('#sd').disabled=false;$('#ss').disabled=false}).catch(()=>toast('Could not create the poster'));
+  $('#sw').onclick=()=>window.open('https://wa.me/91'+n+'?text='+encodeURIComponent(txt()),'_blank','noopener');
+  $('#sc').onclick=()=>copyText(txt(),'Message copied');
+  $('#sd').onclick=()=>blob&&save();
+  $('#ss').onclick=()=>{if(!blob)return;const f=new File([blob],name,{type:'image/png'});
+    if(navigator.canShare&&navigator.canShare({files:[f]}))navigator.share({files:[f],text:txt()}).catch(()=>{});
+    else{save();toast('Poster saved — attach it in WhatsApp')}};
+};
 
 /* staff accounts: roles + which projects they may see (never prices) */
 const SF=ro=>[{k:'name',l:'Staff name',r:1},{k:'phone',l:'Login mobile number',r:1,ro},{k:'altPhone',l:'Alternate / WhatsApp number'},{k:'role',l:'Role',t:'select',o:ROLES.map(x=>[x,x])},{k:'projectIds',l:'Projects this person can see (client name + event details only, never prices)',t:'checks',o:db.projects.map(p=>[p.id,`${p.title} (${ownerNames(p)})`])},{k:'access',l:'Access level',t:'select',o:[['limited','Limited — only assigned projects, no prices'],['full','FULL ACCESS — everything, A to Z (clients, prices, payments, all projects)']]},{k:'active',l:'Login',t:'select',o:[['yes','Allowed'],['no','Paused']]},{k:'pw',l:'Password (min 6)',r:1},{k:'note',l:'Private note (only visible to you)',t:'area'},{k:'photo',l:'Profile photo',t:'img',max:320}];
@@ -575,7 +643,9 @@ function wire(){
   const on=(a,fn)=>document.querySelectorAll(`[data-${a}]`).forEach(b=>b.onclick=e=>{e.preventDefault();fn(b.dataset[a])});
   const P=id=>db.projects.find(x=>x.id===id),C=id=>db.clients.find(x=>x.id===id),S=id=>db.staff.find(x=>x.id===id),R=id=>db.reqs.find(x=>x.id===id);
   on('pe',id=>editProject(P(id)));on('pd',delProject);on('pp',id=>addPayment(P(id)));on('pu',id=>undoPayment(P(id)));
-  on('ee',id=>editEvent(db.events.find(x=>x.id===id)));on('ed',delEvent);on('es',id=>shareEvent(db.events.find(x=>x.id===id)));
+  on('ee',id=>editEvent(db.events.find(x=>x.id===id)));
+  on('ec',id=>dupEvent(db.events.find(x=>x.id===id)));
+  on('ed',delEvent);on('es',id=>shareEvent(db.events.find(x=>x.id===id)));
   on('co',id=>{cid=id;go('client')});
   on('ce',id=>editClient(C(id)));on('cd',id=>delClient(C(id)));on('cw',id=>shareLogin(C(id),db.secrets[id]));
   on('so',id=>{sid=id;lf='';go('staffp')});on('se',id=>editStaff(S(id)));on('sd',id=>delStaff(S(id)));on('sw',id=>shareLogin(S(id),db.ssecrets[id],1));
@@ -597,7 +667,7 @@ const TITLES={home:'Dashboard',projects:'Projects',events:'Events',clients:'Clie
 function go(v){view=v;navOpen=false;window.scrollTo({top:0,behavior:'instant'});render()}
 function setNav(o){navOpen=o;$('#side')?.classList.toggle('open',o);$('#scrim')?.classList.toggle('show',o);const t=$('#sideToggle');if(t){t.classList.toggle('active',o);t.setAttribute('aria-expanded',String(o))}document.body.classList.toggle('side-open',o)}
 function shell(){
-  const R=me.role,adm=R==='admin',nav=adm?ADMIN_NAV:R==='staff'?STAFF_NAV:CLIENT_NAV,cur=view==='client'?'clients':view==='staffp'?'staff':view,ph=adm?me.photo:(db.self||{}).photo;
+  const R=me.role,adm=R==='admin',nav=adm?ADMIN_NAV.filter(n=>!(me.full&&n[0]==='activity')):R==='staff'?STAFF_NAV:CLIENT_NAV,cur=view==='client'?'clients':view==='staffp'?'staff':view,ph=adm?me.photo:(db.self||{}).photo;
   const label=adm?(me.full?'Full access · '+esc(me.title||'Staff'):'Admin console'):R==='staff'?((db.self||{}).role||'Staff')+' portal':'Client portal';
   const title=view==='home'?(adm?'Dashboard':R==='staff'?'My work':'Overview'):TITLES[view]||'';
   const openReq=adm?db.reqs.filter(r=>r.status!=='done').length:0;
@@ -613,6 +683,7 @@ function shell(){
 
 /* ---------- admin views ---------- */
 function adminView(){
+  if(me.full&&view==='activity')view='home';
   shell();
   ({home,projects,events,clients,client:clientPage,staff:staffList,staffp:staffPage,spay:staffPayView,activity:activityView})[view]();wire();
 }
@@ -626,7 +697,7 @@ function home(){
   <div class="stats">${stat('Clients',db.clients.length,1,'users','a:clients')}${stat('Projects',db.projects.length,0,'camera-retro','a:projects')}${stat('Events this month',db.events.filter(e=>(e.date||'').startsWith(ym)).length,0,'calendar-check','a:evmonth')}${stat('Upcoming events',up.length,0,'calendar-days','a:evup')}${stat('Total billed',inr(t.total),0,'file-invoice','a:billed')}${stat('Received',inr(t.paid),0,'circle-check','a:recv')}${stat('Payment pending',inr(t.due),1,'hourglass-half','a:pend')}${stat('Collection rate',(t.total?Math.round(t.paid/t.total*100):0)+'%',0,'chart-line','a:rate')}</div>
   <div class="grid2"><div class="panel"><h3>Events per month</h3>${bars(ms.map(m=>[mLabel(m),db.events.filter(e=>(e.date||'').startsWith(m)).length,m]),'month')}</div><div class="panel"><h3>Events by status</h3>${bars(EST.map(s=>[s,db.events.filter(e=>e.status===s).length]),'status')}</div></div>
   <div class="grid2"><div class="panel"><h3>Top pending payments</h3>${dl.length?`<table class="mini">${dl.map(r=>`<tr><td><a href="#" data-co="${r[0]}">${esc(cname(r[0]))}</a></td><td class="r">${pill(inr(r[1]),'warn')}</td></tr>`).join('')}</table>`:empty('No pending payments.','circle-check')}</div><div class="panel"><h3>Events by type</h3>${ty.length?bars(ty,'type'):empty('Add events to see this chart.','chart-simple')}</div></div>
-  ${heading('Upcoming events',up.length>6?`<button class="btn sm outline" data-go="events">View all</button>`:'')}${cards(up.slice(0,6),e=>evCard(e,1),'No upcoming events.','calendar-days')}${actPanel(6)}`;
+  ${heading('Upcoming events',up.length>6?`<button class="btn sm outline" data-go="events">View all</button>`:'')}${cards(up.slice(0,6),e=>evCard(e,1),'No upcoming events.','calendar-days')}${me.full?'':actPanel(6)}`;
 }
 
 const sel=(id,label,opts,val)=>`<label class="f"><small>${label}</small><select id="${id}">${opts.map(o=>`<option value="${esc(o[0])}" ${o[0]===val?'selected':''}>${esc(o[1])}</option>`).join('')}</select></label>`;
@@ -719,7 +790,7 @@ function clientPage(){
   ${heading('Delivery links',`<button class="btn sm btn-gold" id="adl">${ico('plus')} Add delivery card</button>`)}${ds.length?`<div class="dgrid">${ds.map(x=>delivCard(x,1)).join('')}</div>`:empty('No delivery cards yet. Add Pre-wedding, Wedding, Haldi, Mehendi etc. with a link and a preview photo.','photo-film')}
   ${heading('Projects',`<button class="btn sm btn-gold" id="ap">${ico('plus')} Add project</button>`)}${cards(ps,p=>projCard(p,1),'This client has no projects yet.','camera-retro')}
   ${heading('Events',`<button class="btn sm btn-gold" id="ae">${ico('plus')} Add event</button>`)}${es.length?evSplit(es,1):empty('No events yet.','calendar-days')}
-  <div class="panel mt"><h3>Payment history</h3>${payLog(ps,1)}</div><div class="panel mt"><h3>Client activity</h3>${actList(40,a=>a.clientId===c.id)}</div>`;
+  <div class="panel mt"><h3>Payment history</h3>${payLog(ps,1)}</div>${me.full?'':`<div class="panel mt"><h3>Client activity</h3>${actList(40,a=>a.clientId===c.id)}</div>`}`;
   $('#ap').onclick=()=>addProject({ownerIds:[c.id]});$('#adl').onclick=()=>addDeliv(c.id);$('#ae').onclick=()=>addEvent({projectId:ps[0]?.id||''});
   const rv=$('#rv');if(rv)rv.onclick=()=>updateDoc(doc(fs,'clients',c.id),{verified:false}).then(()=>toast('The client will need to verify again')).catch(x=>toast(nice(x)));
 }
@@ -744,7 +815,7 @@ function staffPage(){
   ${heading('Payment dashboard',`<div class="row-actions"><button class="btn sm btn-gold" id="asa">${ico('plus')} Add payment / expense</button><button class="btn sm outline" id="asp">${ico('file-invoice')} Add project amount</button></div>`)}${spStats(spTotals(sp),s.id)}${ledger(sp,1)}${heading('Project-wise payments')}${cards(sp,d=>spCard(d,1),'No project payments yet. Use “Add project payment”, choose a project and the agreed amount; then add payments and expenses (team, editing, travelling, other).','wallet')}
   ${heading('Events they can see')}${cards(es,e=>evCard(e,1),'No events in the assigned projects yet.','calendar-days')}
   ${heading('Messages from '+esc(s.name))}${rq.length?`<div class="cards">${rq.map(r=>reqCard(r,1)).join('')}</div>`:empty('No messages yet.','message')}
-  ${heading('Activity of '+esc(s.name))}<div class="panel">${actList(40,a=>a.staffId===s.id||a.by===s.id)}</div>`;
+  ${me.full?'':heading('Activity of '+esc(s.name))+`<div class="panel">${actList(40,a=>a.staffId===s.id||a.by===s.id)}</div>`}`;
   const asp=$('#asp');if(asp)asp.onclick=()=>assignSp(s.id);const asa=$('#asa');if(asa)asa.onclick=()=>addSpAny(s.id);
 }
 
@@ -815,10 +886,97 @@ function clientView(){
   };
   $('#main').innerHTML=(body[view]||body.home)();wire();
 }
+
+/* ================= EXCEL EXPORT (every page) ================= */
+let xjs;
+const loadX=()=>window.ExcelJS?Promise.resolve(window.ExcelJS):(xjs||(xjs=new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';s.onload=()=>res(window.ExcelJS);s.onerror=()=>{xjs=null;rej(Error('Excel library could not load. Check your internet.'))};document.head.appendChild(s)})));
+const dt=s=>s?new Date(s+'T00:00:00Z'):'';
+async function xl(file,sheets){
+  const E=await loadX(),wb=new E.Workbook();wb.creator='Shubham Production';wb.created=new Date();
+  const line={style:'thin',color:{argb:'FFE3E3DE'}};
+  sheets.forEach(s=>{
+    const ws=wb.addWorksheet(s.name.replace(/[\\\/?*\[\]:]/g,' ').slice(0,31),{views:[{state:'frozen',ySplit:1}],properties:{tabColor:{argb:'FF7A9D6E'}}}),n=s.head.length;
+    ws.columns=s.head.map((h,i)=>{const mx=Math.max(h.length,...s.rows.slice(0,200).map(r=>{const v=r[i];return v instanceof Date?12:String(v??'').split('\n').reduce((a,l)=>Math.max(a,l.length),0)}));return{header:h,width:Math.min(46,Math.max(11,mx+3))}});
+    const hr=ws.getRow(1);hr.height=28;
+    hr.eachCell(c=>{c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF0D0D0D'}};c.font={bold:true,color:{argb:'FFFFFFFF'},size:11};c.alignment={vertical:'middle',horizontal:'center',wrapText:true};c.border={bottom:{style:'medium',color:{argb:'FF7A9D6E'}}}});
+    s.rows.forEach((r,ri)=>{const row=ws.addRow(r);
+      row.eachCell({includeEmpty:true},(c,ci)=>{const h=s.head[ci-1]||'';c.alignment={vertical:'top',wrapText:true};c.border={top:line,bottom:line,left:line,right:line};
+        if(ri%2)c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF7F9F5'}};
+        if(c.value instanceof Date)c.numFmt='dd-mmm-yyyy';else if(typeof c.value==='number'){if(h.includes('₹'))c.numFmt='#,##0';else if(h.includes('%'))c.numFmt='0%'}})});
+    if(s.sum&&s.rows.length){const t=ws.addRow(s.head.map((_,i)=>s.sum.includes(i)?s.rows.reduce((a,r)=>a+(+r[i]||0),0):i===0?'TOTAL':''));
+      t.eachCell({includeEmpty:true},(c,ci)=>{c.font={bold:true,color:{argb:'FF2F6A27'}};c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFE4F3DD'}};if(s.sum.includes(ci-1))c.numFmt='#,##0'})}
+    if(s.rows.length)ws.autoFilter={from:{row:1,column:1},to:{row:s.rows.length+1,column:n}};
+  });
+  const buf=await wb.xlsx.writeBuffer(),a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));a.download=file;a.click();
+}
+const ix=(h,a)=>a.map(n=>h.indexOf(n));
+const stName=e=>isDone(e)?'Completed':e.status;
+const TSL={paid:'Paid',partial:'Partly paid',overdue:'Overdue',upcoming:'Upcoming'};
+const kvSheet=(name,rows)=>({name,head:['Field','Value'],rows});
+/* projects + payments + payment terms */
+const projSheets=(ps,adm)=>{
+  const h1=['Project',...(adm?['Client(s)']:[]),'Service','Coverage side','Status','Start date','Delivery by','Deliverables','Function dates','Total ₹','Received ₹','Pending ₹','Paid %'];
+  const r1=ps.map(p=>{const x=pay(p);return[p.title,...(adm?[ownerNames(p)]:[]),p.service||'',p.side||'',p.status||'',dt(p.startDate),dt(p.deliveryDate),p.deliverables||'',p.funcDates||'',x.total,x.paid,x.due,x.total?Math.round(x.paid/x.total*100)/100:0]});
+  const h2=['Date','Project',...(adm?['Client(s)']:[]),'Amount ₹','Mode','Note',...(adm?['Recorded by','Recorded at']:[])];
+  const r2=ps.flatMap(p=>(p.payments||[]).map(x=>({d:x.date||'',row:[dt(x.date),p.title,...(adm?[ownerNames(p)]:[]),+x.amount||0,x.mode||'',x.note||'',...(adm?[x.by||'',fmtAt(x.at)]:[])]}))).sort((a,b)=>b.d.localeCompare(a.d)).map(x=>x.row);
+  const h3=['Project','Payment term','Due date','Amount ₹','Paid ₹','Pending ₹','Status'];
+  const r3=ps.flatMap(p=>termStates(p).map(t=>[p.title,t.label,dt(t.date),t.amount,t.paid,t.due,TSL[t.state]]));
+  return[{name:'Projects',head:h1,rows:r1,sum:ix(h1,['Total ₹','Received ₹','Pending ₹'])},{name:'Payments',head:h2,rows:r2,sum:ix(h2,['Amount ₹'])},{name:'Payment terms',head:h3,rows:r3,sum:ix(h3,['Amount ₹','Paid ₹','Pending ₹'])}]};
+/* events: m = 1 admin, 2 staff, 0 client */
+const evSheet=(l,m,name='Events')=>({name,head:['Date','Event','Coverage side',...(m?['Client']:[]),'Project','Schedule / time','Venue','Team','Team members','Coordinator','On-site contact','Status','Notes'],
+  rows:l.map(e=>[dt(e.date),e.type||'',e.side||'',...(m?[e.clientName||cname(e.clientId)]:[]),e.projectTitle||pname(e.projectId),schedText(e)||[fmt12(e.time),fmt12(e.endTime)].filter(Boolean).join(' – '),e.place||'',e.team||'',e.teamNames||'',coordOf(e),e.contact||'',stName(e),e.notes||''])});
+const clientsSheet=l=>{const h=['Name','Mobile (login)','Alternate / WhatsApp','Email','Address','Google verified','Projects','Billed ₹','Received ₹','Pending ₹'];
+  return{name:'Clients',head:h,rows:l.map(c=>{const ps=db.projects.filter(p=>owners(p).includes(c.id)),t=tot(ps);return[c.name,c.phone,c.altPhone||'',c.email||'',c.address||'',c.verified?'Yes':'No',ps.length,t.total,t.paid,t.due]}),sum:ix(h,['Billed ₹','Received ₹','Pending ₹'])}};
+/* staff */
+const staffSheet=()=>{const h=['Name','Role','Mobile (login)','Alternate / WhatsApp','Access','Login','Projects assigned','Agreed ₹','Paid ₹','Pending ₹','Expenses ₹'];
+  return{name:'Staff',head:h,rows:[...db.staff].sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(s=>{const t=spTotals(db.staffPay.filter(x=>x.staffId===s.id));return[s.name,s.role||'Staff',s.phone,s.altPhone||'',s.access==='full'?'Full access':'Limited',s.active===false?'Paused':'Allowed',(s.projectIds||[]).filter(id=>db.projects.some(p=>p.id===id)).length,t.total,t.paid,t.due,t.spent]}),sum:ix(h,['Agreed ₹','Paid ₹','Pending ₹','Expenses ₹'])}};
+const spProjSheet=(l,withStaff)=>{const h=[...(withStaff?['Staff']:[]),'Project','Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹','Total expenses ₹'];
+  return{name:'Project-wise payments',head:h,rows:l.map(d=>{const x=spSum(d);return[...(withStaff?[sname(d.staffId)]:[]),d.projectTitle||'Separate payments',x.total,x.paid,x.due,...x.cats.map(c=>c[2]),x.spent]}),sum:ix(h,['Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹','Total expenses ₹'])}};
+const spLedgerSheet=(l,withStaff)=>{const h=['Date','Type',...(withStaff?['Staff']:[]),'Project','Amount ₹','Note','Updated by','Role','Updated at'];
+  return{name:'Payment ledger',head:h,rows:l.flatMap(d=>(d.entries||[]).map(e=>({e,d}))).sort((a,b)=>(b.e.date||'').localeCompare(a.e.date||'')).map(({e,d})=>[dt(e.date),spLbl(e.kind),...(withStaff?[sname(d.staffId)]:[]),d.projectTitle||'Separate payments',+e.amount||0,e.note||'',e.byName||'',e.byRole||'',fmtAt(e.at)]),sum:ix(h,['Amount ₹'])}};
+const spCostSheet=()=>{const pr={};db.staffPay.forEach(d=>{const k=d.projectId||'general',x=spSum(d),r=pr[k]||(pr[k]={t:d.projectTitle||pname(k),n:0,total:0,paid:0,due:0,c:[0,0,0,0,0]});r.n++;r.total+=x.total;r.paid+=x.paid;r.due+=x.due;x.cats.forEach((c,i)=>r.c[i]+=c[2])});
+  const h=['Project','Staff count','Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹'];
+  return{name:'Project-wise cost',head:h,rows:Object.values(pr).map(r=>[r.t,r.n,r.total,r.paid,r.due,...r.c]),sum:ix(h,['Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹'])}};
+const actSheet=()=>({name:'Activity log',head:['Date & time','By','Role','Activity'],rows:[...db.activity].sort((a,b)=>(b.at||0)-(a.at||0)).map(a=>[fmtAt(a.at),a.byName||'',a.role||'',a.text||''])});
+
+async function exportXl(key){
+  try{
+    toast('Preparing Excel...');
+    const adm=me.role==='admin',stamp=todayS(),f=n=>n+' - '+stamp+'.xlsx',m=adm?1:me.role==='staff'?2:0;let S=[],file='';
+    if(key==='projects'){S=projSheets(adm?projFiltered():db.projects,adm);file=f('Projects')}
+    else if(key==='payments'){S=projSheets(db.projects,0);file=f('Payments')}
+    else if(key==='events'){S=[evSheet(adm?evFiltered():[...db.events].sort(evSort),m)];file=f('Events')}
+    else if(key==='clients'){S=[clientsSheet(db.clients.filter(c=>!q||(c.name+' '+c.phone).toLowerCase().includes(q.toLowerCase())))];file=f('Clients')}
+    else if(key==='client'){const c=db.clients.find(x=>x.id===cid);if(!c)return;
+      const ps=db.projects.filter(p=>owners(p).includes(c.id)),es=db.events.filter(e=>(e.clientIds||[e.clientId]).includes(c.id)).sort(evSort),ds=db.deliveries.filter(x=>x.clientId===c.id).sort(delivSort),t=tot(ps);
+      S=[kvSheet('Client',[['Name',c.name],['Mobile (login)',c.phone],['Alternate / WhatsApp',c.altPhone||''],['Email',c.email||''],['Address',c.address||''],['Google verified',c.verified?'Yes':'No'],['Projects',ps.length],['Total billed',inr(t.total)],['Received',inr(t.paid)],['Pending',inr(t.due)]]),...projSheets(ps,1),evSheet(es,1),{name:'Delivery links',head:['Heading','Link'],rows:ds.map(x=>[x.title,x.link])}];file=f('Client - '+c.name)}
+    else if(key==='staff'){S=[staffSheet()];file=f('Staff')}
+    else if(key==='staffp'){const s=db.staff.find(x=>x.id===sid);if(!s)return;
+      const ids=s.projectIds||[],sp=db.staffPay.filter(x=>x.staffId===s.id),es=db.events.filter(e=>ids.includes(e.projectId)).sort(evSort),t=spTotals(sp);
+      S=[kvSheet('Staff',[['Name',s.name],['Role',s.role||'Staff'],['Mobile (login)',s.phone],['Alternate / WhatsApp',s.altPhone||''],['Access',s.access==='full'?'Full access':'Limited'],['Agreed (all projects)',inr(t.total)],['Paid',inr(t.paid)],['Pending',inr(t.due)],['Expenses',inr(t.spent)]]),spProjSheet(sp,false),spLedgerSheet(sp,false),evSheet(es,1,'Events they can see'),{name:'Assigned projects',head:['Project','Client(s)','Status'],rows:db.projects.filter(p=>ids.includes(p.id)).map(p=>[p.title,ownerNames(p),p.status||''])}];file=f('Staff - '+s.name)}
+    else if(key==='spay'){S=[staffSheet(),spProjSheet(db.staffPay,true),spCostSheet(),spLedgerSheet(db.staffPay,true)];file=f('Staff payments')}
+    else if(key==='mypay'){const l=db.staffPay,h=['Project','Received from studio ₹','Expenses added ₹'];
+      S=[{name:'Project-wise',head:h,rows:l.map(d=>{const x=spSum(d);return[d.projectTitle||'Separate payments',x.paid,x.spent]}),sum:[1,2]},spLedgerSheet(l,false)];file=f('My payments')}
+    else if(key==='activity'){if(me.full)return;S=[actSheet()];file=f('Activity log')}
+    else if(key==='all'){S=[clientsSheet(db.clients),...projSheets(db.projects,1),evSheet([...db.events].sort(evSort),1),staffSheet(),spProjSheet(db.staffPay,true),spLedgerSheet(db.staffPay,true)];if(!me.full)S.push(actSheet());file=f('Shubham Production - Full report')}
+    else return;
+    await xl(file,S);toast('Excel downloaded')
+  }catch(x){toast(nice(x))}
+}
+function addXl(){
+  if(!me)return;const adm=me.role==='admin';
+  const k=adm?{home:'all',projects:'projects',events:'events',clients:'clients',client:'client',staff:'staff',staffp:'staffp',spay:'spay',activity:'activity'}[view]:me.role==='staff'?{events:'events',pay:'mypay'}[view]:{projects:'projects',events:'events',payments:'payments'}[view];
+  const t=document.querySelector('#main .top');if(!k||!t||t.querySelector('[data-xlb]'))return;
+  if(k==='activity'&&me.full)return;
+  const b=document.createElement('button');b.type='button';b.className='btn sm outline';b.setAttribute('data-xlb','1');b.innerHTML=ico('file-excel')+' Excel';b.onclick=()=>exportXl(k);
+  const h=t.querySelector('.row-actions,.filter');h?h.prepend(b):t.appendChild(b)}
+
 function render(){
   const y=window.scrollY;
   document.body.classList.toggle('in-portal',!!me&&(me.role==='admin'||me.role==='staff'||db.self?.verified));
   if(!me)authView();else if(me.role==='admin')adminView();else if(me.role==='staff')staffView();else clientView();
+  if(me)addXl();
   const yr=$('#year');if(yr)yr.textContent=new Date().getFullYear();
   if(y&&me)window.scrollTo({top:y,behavior:'instant'});
   const mm=$('#modal');if(me&&mm&&!mm.hidden&&mm.dataset.term)termsModal(mm.dataset.term,true);else if(me&&mm&&!mm.hidden&&mm.dataset.sp)spModal(mm.dataset.sp,true);else if(me&&mm&&!mm.hidden&&mm.dataset.pj)projModal(mm.dataset.pj,true);   // keep an open payment tracker live
