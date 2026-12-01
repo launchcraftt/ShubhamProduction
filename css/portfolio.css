@@ -532,3 +532,29 @@
   width: 100% !important;
   height: 100% !important;
 }
+
+
+/* New Update */
+
+/* ===== ROUND 10: login activity, staff budget, editable categories =====
+   ADD THIS AT THE VERY END OF css/portal.css */
+.nw{ white-space:nowrap; }
+.nw .lnk{ padding:4px 6px; }
+
+/* staff budget box (project cost dashboard) */
+.budget{ margin:14px 0 6px; padding:16px; border:1px solid #cfe3c6; border-radius:12px; background:linear-gradient(135deg,#f4f9f1,#fff); }
+.bg-h{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+.bg-h b{ font-size:14px; color:var(--black); }
+.bg-h span{ font-size:13px; font-weight:700; color:#2f9e44; }
+.bg-g{ display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:12px; }
+.bg-g small{ display:block; font-size:10.5px; font-weight:700; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-soft); }
+.bg-g b{ font-size:clamp(15px,2.4vw,19px); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.budget.over{ border-color:#d9480f; background:linear-gradient(135deg,#fff3ec,#fff); }
+.budget.over .bg-h span{ color:#d9480f; }
+.budget.over .track i{ background:linear-gradient(90deg,#f08c4a,#d9480f); }
+
+/* expense categories editor */
+.cats-ed{ display:grid; gap:8px; margin:14px 0 12px; }
+.catrow{ display:flex; align-items:center; gap:8px; }
+.catrow input{ flex:1; }
+.catrow .lnk{ font-size:16px; padding:8px 10px; }

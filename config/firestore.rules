@@ -30,6 +30,11 @@ service cloud.firestore {
       allow read: if request.auth != null;
       allow write: if isOwner();
     }
+    // staff expense categories (customisable) - staff need to read them, admin / full-access can change them
+    match /config/spcats {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
     match /admins/{id} {
       allow read: if request.auth != null && (request.auth.uid == id || isOwner());
       allow create: if request.auth != null && request.auth.uid == id && !exists(/databases/$(db)/documents/config/setup);
@@ -93,7 +98,8 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['entries']));
     }
 
-    // agreed amounts per staff + project. ADMIN ONLY - staff and clients can never read these.
+    // agreed amounts per staff + project, and the staff BUDGET per project (doc "budget_<projectId>").
+    // ADMIN ONLY - staff and clients can never read these.
     match /staffPayAmt/{id} { allow read, write: if isAdmin(); }
 
     // activity log - who did what and when.
@@ -102,6 +108,23 @@ service cloud.firestore {
       allow read: if isOwner();
       allow create: if isAdmin() || (staffOn() && request.resource.data.by == request.auth.uid);
       allow update, delete: if false;
+    }
+
+    // login sessions - who logged in, when, from where, on which device.
+    // ONLY the owner can read every session and log someone out (status -> ended, endedBy 'owner').
+    // Each person can create / read their OWN session, send a "last seen" ping, and end it themselves.
+    // Once a session is ended nobody but the owner can change it again.
+    match /sessions/{id} {
+      allow read: if request.auth != null && (isOwner() || resource.data.uid == request.auth.uid);
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'active';
+      allow update: if isOwner()
+        || (request.auth != null
+            && resource.data.uid == request.auth.uid
+            && resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeen','status','endedAt','endedBy']));
+      allow delete: if isOwner();
     }
   }
 }

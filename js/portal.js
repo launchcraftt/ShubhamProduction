@@ -1,11 +1,12 @@
 /* =========================================================
    SHUBHAM PRODUCTION — Client, Staff & Admin Portal (login.html)
    login screen -> client portal / staff portal / admin dashboard
-   v3: event copy, owner-only activity log, branded login poster, Excel export
+   v4: NO auto-logout, login activity + remote logout (owner only),
+       customisable staff budget / expense categories / editable records
    ========================================================= */
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,updatePassword,deleteUser,GoogleAuthProvider,linkWithPopup,reauthenticateWithPopup,setPersistence,browserSessionPersistence,browserLocalPersistence} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,collection,doc,getDoc,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,where,writeBatch,orderBy,limit,arrayUnion,arrayRemove,deleteField} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,updatePassword,deleteUser,GoogleAuthProvider,linkWithPopup,reauthenticateWithPopup,setPersistence,browserLocalPersistence} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,collection,doc,getDoc,getDocs,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,where,writeBatch,orderBy,limit,arrayUnion,arrayRemove,deleteField} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ====== Firebase config ====== */
 const firebaseConfig={apiKey:"AIzaSyDKAU2yXKvGUV6EvO1xrPp2MGP_IpUkYqo",authDomain:"shubhamproduction-540e8.firebaseapp.com",projectId:"shubhamproduction-540e8",storageBucket:"shubhamproduction-540e8.firebasestorage.app",messagingSenderId:"84744399932",appId:"1:84744399932:web:d05e6a0367d2b35d9f6739"};
@@ -15,7 +16,7 @@ const firebaseConfig={apiKey:"AIzaSyDKAU2yXKvGUV6EvO1xrPp2MGP_IpUkYqo",authDomai
 const REVIEW_URL='https://g.page/r/CTDVqNjkEzPqECE/review';
 /* ================================ */
 
-const $=s=>document.querySelector(s),IDLE=5*60*1000,LAST='sp_last';
+const $=s=>document.querySelector(s);
 const ready=!firebaseConfig.apiKey.startsWith('PASTE');
 const fbApp=ready?initializeApp(firebaseConfig):null,auth=ready?getAuth(fbApp):null,fs=ready?getFirestore(fbApp):null;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -35,8 +36,8 @@ const REVIEW_TIPS=[
 const copyText=(t,msg)=>(navigator.clipboard?navigator.clipboard.writeText(String(t)):Promise.reject()).then(()=>toast(msg||'Copied')).catch(()=>toast('Could not copy. Please select the text and copy it.'));
 const waLink=(num,text)=>{const d=String(num||'').replace(/\D/g,'');return 'https://wa.me/'+(d.length===10?'91'+d:d)+(text?'?text='+encodeURIComponent(text):'')};
 
-let me=null,view='home',mode='login',month='',idleT,unsubs=[],setupDone=true,signingUp=false,authErr='',navOpen=false,q='',sid=null,draft='',syncT;
-const blank=()=>({clients:[],projects:[],events:[],deliveries:[],staff:[],reqs:[],staffPay:[],spAmt:{},activity:[],secrets:{},ssecrets:{},notes:{},self:null,studio:null});
+let me=null,view='home',mode='login',month='',unsubs=[],setupDone=true,signingUp=false,authErr='',navOpen=false,q='',sid=null,draft='',syncT;
+const blank=()=>({clients:[],projects:[],events:[],deliveries:[],staff:[],reqs:[],staffPay:[],spAmt:{},activity:[],sessions:[],secrets:{},ssecrets:{},notes:{},self:null,studio:null});
 let db=blank();
 const cname=id=>(db.clients.find(c=>c.id===id)||{}).name||'—';
 const pay=p=>{const t=+p.amount||0,pd=(p.payments||[]).reduce((a,x)=>a+(+x.amount||0),0);return{total:t,paid:pd,due:Math.max(0,t-pd)}};
@@ -52,17 +53,58 @@ const t12Html=(k,v)=>{let h='',mi='00',a='AM';
   const mins=[...new Set([...Array(12)].map((_,i)=>String(i*5).padStart(2,'0')).concat(mi))].sort();
   return`<div class="t12"><input type="hidden" name="${k}" value="${esc(v||'')}"><select aria-label="Hour"><option value="">--</option>${[...Array(12)].map((_,i)=>`<option ${String(i+1)===h?'selected':''}>${i+1}</option>`).join('')}</select><span>:</span><select aria-label="Minute">${mins.map(x=>`<option ${x===mi?'selected':''}>${x}</option>`).join('')}</select><select aria-label="AM or PM">${['AM','PM'].map(x=>`<option ${x===a?'selected':''}>${x}</option>`).join('')}</select></div>`};
 
-/* ---------- session ---------- */
-const touch=()=>localStorage.setItem(LAST,Date.now());
-let lastTouch=0;
-function resetIdle(){
-  if(me?.role!=='admin')return;
-  const n=Date.now();if(n-lastTouch>1000){lastTouch=n;touch()}
-  clearTimeout(idleT);idleT=setTimeout(()=>{authErr='You were logged out after 5 minutes of inactivity.';signOut(auth)},IDLE)
+/* ---------- login sessions: who logged in, when, from where, on which device ----------
+   Logins NEVER expire by themselves any more. A login ends only when the person logs out,
+   or when the owner logs that device out from the "Login activity" page.                      */
+const SES='sp_ses',DEV='sp_dev';
+let curSes=null,sesUnsub=null,hbT=null;
+const devId=()=>{let d=localStorage.getItem(DEV);if(!d){d=Math.random().toString(36).slice(2)+Date.now().toString(36);localStorage.setItem(DEV,d)}return d};
+const devInfo=()=>{const u=navigator.userAgent||'',os=/Windows/.test(u)?'Windows':/Android/.test(u)?'Android':/iPhone|iPad|iPod/.test(u)?'iOS':/Mac OS X/.test(u)?'macOS':/Linux/.test(u)?'Linux':'Unknown OS',br=/Edg\//.test(u)?'Edge':/OPR\//.test(u)?'Opera':/Chrome\//.test(u)?'Chrome':/Firefox\//.test(u)?'Firefox':/Safari\//.test(u)?'Safari':'Browser',ty=/Mobi|Android|iPhone|iPad/.test(u)?'Mobile':'Computer';return{device:ty+' · '+os+' · '+br}};
+/* approximate location from the IP address (city level). Falls back to a second service. */
+async function getLoc(){
+  for(const url of['https://ipwho.is/','https://ipapi.co/json/']){
+    try{const c=new AbortController(),t=setTimeout(()=>c.abort(),4500),r=await fetch(url,{signal:c.signal});clearTimeout(t);const j=await r.json();
+      if(j.success===false||j.error)continue;
+      return{ip:String(j.ip||''),city:String(j.city||''),region:String(j.region||j.region_name||''),country:String(j.country||j.country_name||''),lat:typeof j.latitude==='number'?j.latitude:null,lon:typeof j.longitude==='number'?j.longitude:null,isp:String((j.connection&&j.connection.isp)||j.org||'')}}catch{}
+  }
+  return{ip:'',city:'',region:'',country:'',lat:null,lon:null,isp:''}
 }
-['click','keydown','touchstart','mousemove','scroll'].forEach(e=>addEventListener(e,resetIdle,{passive:true}));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&me?.role==='admin'&&Date.now()-(+localStorage.getItem(LAST)||0)>IDLE){authErr='You were logged out after 5 minutes of inactivity.';signOut(auth)}});
-const stop=()=>{unsubs.forEach(u=>u());unsubs=[]};
+const sesStop=()=>{if(sesUnsub)sesUnsub();sesUnsub=null;clearInterval(hbT);hbT=null};
+const beat=()=>{if(curSes&&!document.hidden)updateDoc(doc(fs,'sessions',curSes),{lastSeen:Date.now()}).catch(()=>{})};
+document.addEventListener('visibilitychange',beat);
+async function startSession(){
+  const my=me;if(!my)return;const key=SES+'_'+my.uid;let id=localStorage.getItem(key);
+  try{
+    if(id){
+      try{const s=await getDoc(doc(fs,'sessions',id));
+        if(!s.exists()||s.data().uid!==my.uid)id=null;
+        else if(s.data().status!=='active'){
+          if(s.data().endedBy==='owner'){localStorage.removeItem(key);authErr='You were logged out by the studio. Please log in again.';return signOut(auth)}
+          id=null}}catch{id=null}
+    }
+    if(me!==my)return;
+    if(!id){
+      const d=devId(),loc=await getLoc();if(me!==my)return;
+      const ref=await addDoc(collection(fs,'sessions'),{uid:my.uid,name:my.name||'',role:my.role==='client'?'Client':roleLabel(),loginAt:Date.now(),lastSeen:Date.now(),status:'active',deviceId:d,...devInfo(),...loc});
+      id=ref.id;localStorage.setItem(key,id);
+      /* older logins of this person on this same device are now replaced -> their "Log out" option disappears */
+      try{const o=await getDocs(query(collection(fs,'sessions'),where('uid','==',my.uid),where('deviceId','==',d),where('status','==','active')));
+        const b=writeBatch(fs);o.docs.filter(x=>x.id!==id).forEach(x=>b.update(x.ref,{status:'ended',endedAt:Date.now(),endedBy:'new-login'}));await b.commit()}catch{}
+    }
+    if(me!==my)return;
+    curSes=id;if(sesUnsub)sesUnsub();
+    /* if the owner logs this device out, sign out immediately */
+    sesUnsub=onSnapshot(doc(fs,'sessions',id),s=>{const x=s.data();if(x&&x.status==='ended'&&x.endedBy==='owner'){localStorage.removeItem(key);curSes=null;authErr='You were logged out by the studio. Please log in again.';signOut(auth)}},()=>{});
+    clearInterval(hbT);hbT=setInterval(beat,120000);beat();
+  }catch{}
+}
+/* the person logs out themselves */
+async function logout(){
+  const id=curSes;curSes=null;
+  try{if(id&&me){localStorage.removeItem(SES+'_'+me.uid);await updateDoc(doc(fs,'sessions',id),{status:'ended',endedAt:Date.now(),endedBy:'self'})}}catch{}
+  signOut(auth)
+}
+const stop=()=>{unsubs.forEach(u=>u());unsubs=[];sesStop()};
 const listen=(q,fn)=>unsubs.push(onSnapshot(q,s=>{fn(s);render()},e=>toast(nice(e))));
 const mapDocs=s=>s.docs.map(d=>({id:d.id,...d.data()}));
 
@@ -93,8 +135,12 @@ function adminListen(full){
   listen(collection(fs,'staffRequests'),s=>db.reqs=mapDocs(s));
   listen(collection(fs,'staffPay'),s=>{db.staffPay=mapDocs(s);queueMig()});
   listen(collection(fs,'staffPayAmt'),s=>{db.spAmt={};s.docs.forEach(x=>db.spAmt[x.id]=+x.data().total||0);queueMig()});
-  /* activity log: ONLY the owner can read it (full-access staff cannot) */
-  if(!full)listen(query(collection(fs,'activity'),orderBy('at','desc'),limit(400)),s=>db.activity=mapDocs(s));
+  /* activity log + login sessions: ONLY the owner can read them (full-access staff cannot) */
+  if(!full){
+    listen(query(collection(fs,'activity'),orderBy('at','desc'),limit(400)),s=>db.activity=mapDocs(s));
+    listen(query(collection(fs,'sessions'),orderBy('loginAt','desc'),limit(300)),s=>db.sessions=mapDocs(s));
+  }
+  listen(doc(fs,'config','spcats'),s=>setSpc(s.data()));
   listen(doc(fs,'config','studio'),s=>db.studio=s.data()||null);
 }
 const listenTwo=(name,key,uid,f1,f2)=>{const r={a:[],b:[]},set=()=>{const m=new Map();[...r.a,...r.b].forEach(x=>m.set(x.id,x));db[key]=[...m.values()]};
@@ -103,14 +149,13 @@ const listenTwo=(name,key,uid,f1,f2)=>{const r={a:[],b:[]},set=()=>{const m=new 
 const reenter=()=>setTimeout(()=>enter(auth.currentUser),0);
 async function enter(u){
   stop();clearTimeout(syncT);db=blank();view='home';navOpen=false;
-  if(!u){me=null;clearTimeout(idleT);try{setupDone=(await getDoc(doc(fs,'config','setup'))).exists()}catch{}return render()}
+  if(!u){me=null;curSes=null;try{setupDone=(await getDoc(doc(fs,'config','setup'))).exists()}catch{}return render()}
   const a=await getDoc(doc(fs,'admins',u.uid)),st=a.exists()?null:await getDoc(doc(fs,'staff',u.uid));
   const fullStaff=!!st&&st.exists()&&st.data().access==='full'&&st.data().active!==false;
   if(a.exists()||fullStaff){
-    // owner admin, or a staff member the owner gave "Full access"
-    if(Date.now()-(+localStorage.getItem(LAST)||0)>IDLE){authErr='Your session expired. Please log in again.';return signOut(auth)}
+    // owner admin, or a staff member the owner gave "Full access"  (stays logged in until they log out themselves)
     me=a.exists()?{role:'admin',uid:u.uid,name:a.data().name,photo:a.data().photo||''}:{role:'admin',full:true,uid:u.uid,name:st.data().name,photo:st.data().photo||'',title:st.data().role||'Staff'};
-    resetIdle();adminListen(!a.exists());
+    adminListen(!a.exists());
     if(fullStaff)listen(doc(fs,'staff',u.uid),s=>{const x=s.data()||{};if(x.access!=='full'||x.active===false)reenter()});
   }else if(st&&st.exists()){
     if(st.data().active===false){authErr='Your access is paused. Please contact the studio.';return signOut(auth)}
@@ -119,6 +164,7 @@ async function enter(u){
     listen(query(collection(fs,'events'),where('staffIds','array-contains',u.uid)),s=>db.events=mapDocs(s));
     listen(query(collection(fs,'staffRequests'),where('staffId','==',u.uid)),s=>db.reqs=mapDocs(s));
     listen(query(collection(fs,'staffPay'),where('staffId','==',u.uid)),s=>db.staffPay=mapDocs(s));
+    listen(doc(fs,'config','spcats'),s=>setSpc(s.data()));
   }else{
     const c=await getDoc(doc(fs,'clients',u.uid));
     if(!c.exists()){authErr='This account is not linked to the portal.';return signOut(auth)}
@@ -129,7 +175,7 @@ async function enter(u){
     listen(query(collection(fs,'deliveries'),where('clientId','==',u.uid)),s=>db.deliveries=mapDocs(s));
     listen(doc(fs,'config','studio'),s=>db.studio=s.data()||null);
   }
-  render();
+  render();startSession();
 }
 if(ready)onAuthStateChanged(auth,u=>{if(!signingUp)enter(u)});
 
@@ -225,15 +271,14 @@ function authView(){
     if(!id||!pw){err.textContent='Please fill in all fields.';return}
     sb.disabled=true;
     try{
-      await setPersistence(auth,id.includes('@')?browserSessionPersistence:browserLocalPersistence);
+      await setPersistence(auth,browserLocalPersistence);   // stay logged in until the person logs out
       if(mode==='signup'){
-        signingUp=true;touch();const cr=await createUserWithEmailAndPassword(auth,id.toLowerCase(),pw);
+        signingUp=true;const cr=await createUserWithEmailAndPassword(auth,id.toLowerCase(),pw);
         try{const b=writeBatch(fs);b.set(doc(fs,'admins',cr.user.uid),{name:$('#nm').value.trim(),email:id.toLowerCase()});b.set(doc(fs,'config','setup'),{at:Date.now()});await b.commit()}
         catch(x){await deleteUser(cr.user);throw x}
         signingUp=false;setupDone=true;await enter(cr.user);
-      }else if(id.includes('@')){touch();await signInWithEmailAndPassword(auth,id.toLowerCase(),pw)}
+      }else if(id.includes('@')){await signInWithEmailAndPassword(auth,id.toLowerCase(),pw)}
       else{ // mobile number: try client account first, then staff account
-        touch();
         try{await signInWithEmailAndPassword(auth,em(id),pw)}
         catch(x){if(/invalid-credential|wrong-password|user-not-found/.test(x.code||''))await signInWithEmailAndPassword(auth,emS(id),pw);else throw x}
       }
@@ -329,7 +374,7 @@ const saveP=(d,id)=>{const ids=d.ownerIds||[];if(!ids.length)throw Error('Select
   return r.then(v=>{logAct((id?'Updated':'Created')+' project — '+x.title,{clientId:x.clientId,projectId:id||(v&&v.id)||'',kind:'project'});return v})};
 const addProject=(pre={})=>{const v={status:'Ongoing',service:SERV[0],side:'Both sides',deliverables:'Classic',amount:0,...pre};v.ownerIds=pre.ownerIds||(pre.clientId?[pre.clientId]:[]);return db.clients.length?form('New project',projF(v),v,d=>saveP(d)):toast('Add a client first')};
 const editProject=p=>{const v={...p,ownerIds:owners(p),terms:p.terms||[]};if(!SERV.includes(p.service)){v.service='Other';v.serviceOther=p.service}form('Edit project',projF(v),v,d=>saveP(d,p.id))};
-const delProject=async id=>{if(!confirm('This deletes the project and all its events (and its staff payment records). Continue?'))return;try{const w=writeBatch(fs);db.events.filter(e=>e.projectId===id).forEach(e=>w.delete(doc(fs,'events',e.id)));db.staffPay.filter(z=>z.projectId===id).forEach(z=>{w.delete(doc(fs,'staffPay',z.id));w.delete(doc(fs,'staffPayAmt',z.id))});w.delete(doc(fs,'projects',id));const pj=db.projects.find(z=>z.id===id)||{};await w.commit();logAct('Deleted project — '+(pj.title||''),{clientId:pj.clientId,kind:'project'})}catch(x){toast(nice(x))}};
+const delProject=async id=>{if(!confirm('This deletes the project and all its events (and its staff payment records). Continue?'))return;try{const w=writeBatch(fs);db.events.filter(e=>e.projectId===id).forEach(e=>w.delete(doc(fs,'events',e.id)));db.staffPay.filter(z=>z.projectId===id).forEach(z=>{w.delete(doc(fs,'staffPay',z.id));w.delete(doc(fs,'staffPayAmt',z.id))});w.delete(doc(fs,'projects',id));w.delete(doc(fs,'staffPayAmt','budget_'+id));const pj=db.projects.find(z=>z.id===id)||{};await w.commit();logAct('Deleted project — '+(pj.title||''),{clientId:pj.clientId,kind:'project'})}catch(x){toast(nice(x))}};
 const addPayment=(p,after)=>form('Add payment',[{k:'amount',l:'Amount received (₹)',t:'number',r:1},{k:'date',l:'Date',t:'date',r:1},{k:'mode',l:'Mode',t:'select',o:['UPI','Cash','Bank transfer','Cheque','Other'].map(x=>[x,x])},{k:'note',l:'Note'}],{date:todayS(),mode:'UPI'},async d=>{await updateDoc(doc(fs,'projects',p.id),{payments:[...(p.payments||[]),{amount:+d.amount||0,date:d.date,mode:d.mode,note:d.note||'',by:me.name,at:Date.now()}]});logAct('Payment received '+inr(+d.amount||0)+' ('+d.mode+') — '+p.title,{clientId:p.clientId,projectId:p.id,kind:'payment'});if(after)setTimeout(after,80)});
 const undoPayment=p=>confirm('Remove the last payment?')&&updateDoc(doc(fs,'projects',p.id),{payments:(p.payments||[]).slice(0,-1)}).then(()=>{const l=(p.payments||[]).slice(-1)[0]||{};logAct('Removed payment '+inr(l.amount)+' — '+p.title,{clientId:p.clientId,projectId:p.id,kind:'payment'})}).catch(x=>toast(nice(x)));
 /* ---------- payment terms: live tracker (payments received are matched to the terms in date order) ---------- */
@@ -516,25 +561,29 @@ const reqCard=(r,adm)=>`<article class="card req"><div class="card-h"><div><h3>$
 
 /* ---------- STAFF PAYMENTS: project-wise (agreed amount, paid, expenses by category, full who/when record) ----------
    one document per staff + project:  staffPay/{staffId}_{projectId}
-   { staffId, projectId, projectTitle, total, note, entries:[{id,kind,amount,date,note,by,byName,byRole,at}] }
-   kind = 'paid' (money paid to the staff)  |  team / editing / travel / other (project expenses)          */
-const SPC=[['team','Team'],['editing','Editing'],['travel','Travelling'],['photography','Photography'],['other','Other']];
-const spLbl=k=>k==='paid'?'Payment to staff':((SPC.find(c=>c[0]===k)||[0,k])[1]);
+   { staffId, projectId, projectTitle, total, note, entries:[{id,kind,amount,date,note,by,byName,byRole,at,editedBy,editedAt}] }
+   kind = 'paid' (money paid to the staff)  |  any expense category (team / editing / travel / ... your own categories)
+   Expense categories are customisable (config/spcats). Staff budget per project is kept admin-only in staffPayAmt/budget_{projectId}. */
+const SPC0=[['team','Team'],['editing','Editing'],['travel','Travelling'],['photography','Photography'],['other','Other']];
+let SPC=SPC0.map(c=>[...c]);
+const setSpc=d=>{const l=d&&Array.isArray(d.list)?d.list.filter(c=>c&&c.k&&c.l).map(c=>[String(c.k),String(c.l)]):[];SPC=l.length?l:SPC0.map(c=>[...c]);if(!SPC.some(c=>c[0]==='other'))SPC.push(['other','Other'])};
+const spLbl=k=>k==='paid'?'Payment to staff':((SPC.find(c=>c[0]===k)||[0,'Other'])[1]);
 const spTotal=d=>(db.spAmt&&d.id in db.spAmt)?db.spAmt[d.id]:(+d.total||0);
+const spBudget=pid=>+(db.spAmt||{})['budget_'+pid]||0;
 /* agreed amounts are kept in an ADMIN-ONLY collection so staff can never read them; old records are moved automatically */
 let migT,spMig=false;
 const queueMig=()=>{clearTimeout(migT);migT=setTimeout(()=>migrateSp().catch(()=>{}),2500)};
 async function migrateSp(){if(spMig||me?.role!=='admin')return;const old=db.staffPay.filter(d=>d.total!==undefined);if(!old.length)return;spMig=true;
   try{for(let i=0;i<old.length;i+=200){const b=writeBatch(fs);old.slice(i,i+200).forEach(d=>{if(!(d.id in db.spAmt))b.set(doc(fs,'staffPayAmt',d.id),{total:+d.total||0});b.update(doc(fs,'staffPay',d.id),{total:deleteField()})});await b.commit()}}catch{spMig=false}}
-const spSum=d=>{const e=d.entries||[],s=k=>e.filter(x=>x.kind===k).reduce((a,x)=>a+(+x.amount||0),0),cats=SPC.map(c=>[c[0],c[1],s(c[0])]),total=spTotal(d),paid=s('paid');return{total,paid,due:Math.max(0,total-paid),spent:cats.reduce((a,c)=>a+c[2],0),cats}};
+const spSum=d=>{const e=d.entries||[],keys=SPC.map(c=>c[0]),amt=x=>+x.amount||0,s=k=>e.filter(x=>x.kind===k).reduce((a,x)=>a+amt(x),0),orph=e.filter(x=>x.kind!=='paid'&&!keys.includes(x.kind)).reduce((a,x)=>a+amt(x),0),cats=SPC.map(c=>[c[0],c[1],s(c[0])+(c[0]==='other'?orph:0)]),total=spTotal(d),paid=s('paid');return{total,paid,due:Math.max(0,total-paid),spent:cats.reduce((a,c)=>a+c[2],0),cats}};
 const spTotals=l=>l.map(spSum).reduce((a,x)=>({total:a.total+x.total,paid:a.paid+x.paid,due:a.due+x.due,spent:a.spent+x.spent}),{total:0,paid:0,due:0,spent:0});
 const spStats=(t,sc='',adm=true)=>!adm?`<div class="stats s4">${stat('Received from studio',inr(t.paid),1,'circle-check','sp:paid|'+sc)}${stat('Expenses / other entries',inr(t.spent),0,'receipt','sp:spent|'+sc)}</div>`:`<div class="stats s4">${stat('Agreed amount',inr(t.total),1,'file-invoice','sp:total|'+sc)}${stat('Paid to staff',inr(t.paid),0,'circle-check','sp:paid|'+sc)}${stat('Pending',inr(t.due),1,'hourglass-half','sp:due|'+sc)}${stat('Expenses',inr(t.spent),0,'receipt','sp:spent|'+sc)}</div>`;
 const spCard=(d,adm,open)=>{const x=spSum(d),pc=x.total?Math.min(100,Math.round(x.paid/x.total*100)):0,mx=Math.max(1,...x.cats.map(c=>c[2])),en=[...(d.entries||[])].sort((a,b)=>(b.at||0)-(a.at||0));
   const mine=e=>adm||(e.by===me.uid&&e.kind!=='paid');
   return`<article class="card sp"><div class="card-h"><div><h3>${esc(d.projectTitle||pname(d.projectId))}</h3><small>${adm?esc(sname(d.staffId))+' · ':''}${d.note?esc(d.note):d.projectId?'Project payment':'Separate payments (not linked to a project)'}</small></div>${adm?(x.total&&!x.due?pill('Settled','ok'):x.total?pill('Due '+inr(x.due),'warn'):pill('No amount set','')):''}</div>
   ${adm?`<div class="paybox ${x.total&&!x.due?'is-clear':''}"><div class="pay-grid"><div><small>Agreed</small><b>${inr(x.total)}</b></div><div class="pg"><small>Paid</small><b>${inr(x.paid)}</b></div><div class="pd"><small>Pending</small><b>${inr(x.due)}</b></div></div><div class="track"><i style="width:${pc}%"></i></div><div class="pay-state">${x.total?(x.due?pc+'% paid':ico('circle-check')+' Fully paid'):'Agreed amount not set'}</div></div>`:`<div class="paybox is-clear"><div class="pay-grid one"><div class="pg"><small>Received from studio</small><b>${inr(x.paid)}</b></div></div></div>`}
-  <div class="spcats"><div class="spc-h"><b>${adm?'Spending by type':'Entries by type'}</b><span>${inr(x.spent)}</span></div>${x.cats.map(c=>`<div class="bar-row sp-row"><span>${c[1]}</span><div class="track"><i style="width:${c[2]/mx*100}%"></i></div><b>${inr(c[2])}</b></div>`).join('')}</div>
-  <details class="splog" ${open?'open':''}><summary>${ico('clock-rotate-left')} ${en.length} record${en.length===1?'':'s'} — who updated &amp; when</summary>${en.length?`<div class="table-wrap"><table class="mini splt"><thead><tr><th>Type</th><th>Amount</th><th>Date</th><th>Updated by</th><th></th></tr></thead><tbody>${en.map(e=>`<tr><td>${esc(spLbl(e.kind))}${e.note?`<br><small>${esc(e.note)}</small>`:''}</td><td><b>${inr(e.amount)}</b></td><td>${esc(e.date||'')}</td><td>${esc(e.byName||'—')}<br><small>${esc(e.byRole||'')} · ${fmtAt(e.at)}</small></td><td>${mine(e)?`<button class="lnk bad" data-spd="${d.id}|${e.id}" aria-label="Remove record">${ico('trash')}</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<p class="hint">Nothing recorded yet.</p>'}</details>
+  <div class="spcats"><div class="spc-h"><b>${adm?'Spending by type':'Entries by type'}</b><span>${inr(x.spent)}</span></div>${x.cats.map(c=>`<div class="bar-row sp-row"><span>${esc(c[1])}</span><div class="track"><i style="width:${c[2]/mx*100}%"></i></div><b>${inr(c[2])}</b></div>`).join('')}</div>
+  <details class="splog" ${open?'open':''}><summary>${ico('clock-rotate-left')} ${en.length} record${en.length===1?'':'s'} — who updated &amp; when</summary>${en.length?`<div class="table-wrap"><table class="mini splt"><thead><tr><th>Type</th><th>Amount</th><th>Date</th><th>Updated by</th><th></th></tr></thead><tbody>${en.map(e=>`<tr><td>${esc(spLbl(e.kind))}${e.note?`<br><small>${esc(e.note)}</small>`:''}</td><td><b>${inr(e.amount)}</b></td><td>${esc(e.date||'')}</td><td>${esc(e.byName||'—')}<br><small>${esc(e.byRole||'')} · ${fmtAt(e.at)}</small>${e.editedBy?`<br><small>Edited by ${esc(e.editedBy)} · ${fmtAt(e.editedAt)}</small>`:''}</td><td class="nw">${mine(e)?`<button class="lnk" data-spn="${d.id}|${e.id}" aria-label="Edit record">${ico('pen')}</button><button class="lnk bad" data-spd="${d.id}|${e.id}" aria-label="Remove record">${ico('trash')}</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<p class="hint">Nothing recorded yet.</p>'}</details>
   <div class="row-actions">${open?'':btn('spm',d.id,'Open dashboard','expand')}${adm?btn('spx',d.id+'|paid','Add payment','plus')+btn('spx',d.id+'|exp','Add expense','receipt')+btn('spe',d.id,'Edit amount','pen')+btn('spr',d.id,'Remove','trash'):btn('spx',d.id+'|exp','Add expense','plus')}</div></article>`};
 const addSpEntry=(id,mode,after)=>{const d=db.staffPay.find(x=>x.id===id);if(!d)return;
   const kinds=mode==='paid'?[['paid','Payment to staff']]:SPC.map(c=>[c[0],c[1]]);
@@ -543,6 +592,15 @@ const addSpEntry=(id,mode,after)=>{const d=db.staffPay.find(x=>x.id===id);if(!d)
     const en={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),kind:v.kind,amount:amt,date:v.date,note:(v.note||'').trim(),by:me.uid,byName:me.name,byRole:roleLabel(),at:Date.now()};
     await updateDoc(doc(fs,'staffPay',id),{entries:arrayUnion(en)});
     logAct(spLbl(v.kind)+' '+inr(amt)+' — '+d.projectTitle+(en.note?' ('+en.note+')':''),{staffId:d.staffId,projectId:d.projectId,kind:'staffpay'});if(after)setTimeout(()=>spModal(id),80)})};
+/* edit one record (amount, type, date, note). The edit is logged and shown in the record. */
+const editSpEntry=ref=>{const[id,eid]=ref.split('|'),d=db.staffPay.find(x=>x.id===id),en=d&&(d.entries||[]).find(x=>x.id===eid);if(!en)return;
+  const back=inSp(),kinds=en.kind==='paid'?[['paid','Payment to staff']]:SPC.map(c=>[c[0],c[1]]);
+  if(en.kind!=='paid'&&!kinds.some(k=>k[0]===en.kind))kinds.push([en.kind,spLbl(en.kind)]);
+  form('Edit record — '+esc(d.projectTitle||''),[{k:'kind',l:en.kind==='paid'?'Type':'Expense category',t:'select',o:kinds},{k:'amount',l:'Amount (₹)',t:'number',r:1},{k:'date',l:'Date',t:'date',r:1},{k:'note',l:'Note (what was it for)'}],{kind:en.kind,amount:en.amount,date:en.date,note:en.note},async v=>{
+    const amt=+v.amount||0;if(amt<=0)throw Error('Enter a valid amount');
+    const ne={...en,kind:v.kind,amount:amt,date:v.date,note:(v.note||'').trim(),editedBy:me.name,editedAt:Date.now()};
+    await updateDoc(doc(fs,'staffPay',id),{entries:(d.entries||[]).map(x=>x.id===eid?ne:x)});
+    logAct('Edited record: '+spLbl(en.kind)+' '+inr(en.amount)+' → '+spLbl(ne.kind)+' '+inr(amt)+' — '+d.projectTitle+' (added by '+en.byName+')',{staffId:d.staffId,projectId:d.projectId,kind:'staffpay'});if(back)setTimeout(()=>spModal(id),80)})};
 const delSpEntry=ref=>{const[id,eid]=ref.split('|'),d=db.staffPay.find(x=>x.id===id),en=d&&(d.entries||[]).find(x=>x.id===eid);if(!en||!confirm('Remove this record? The removal is also logged.'))return;
   updateDoc(doc(fs,'staffPay',id),{entries:arrayRemove(en)}).then(()=>logAct('Removed '+spLbl(en.kind)+' '+inr(en.amount)+' (added by '+en.byName+') — '+d.projectTitle,{staffId:d.staffId,projectId:d.projectId,kind:'staffpay'})).catch(x=>toast(nice(x)))};
 const assignSp=staffId=>{const s=db.staff.find(x=>x.id===staffId);if(!s)return;const taken=db.staffPay.filter(x=>x.staffId===staffId).map(x=>x.projectId);
@@ -558,6 +616,26 @@ const editSp=(id,after)=>{const d=db.staffPay.find(x=>x.id===id);if(!d)return;
     logAct('Agreed amount changed '+inr(spTotal(d))+' → '+inr(+v.total||0)+' — '+d.projectTitle+' ('+sname(d.staffId)+')',{staffId:d.staffId,projectId:d.projectId,kind:'staffpay'});if(after)setTimeout(()=>spModal(id),80)})};
 const delSp=id=>{const d=db.staffPay.find(x=>x.id===id);if(!d||!confirm('Remove this project payment and all its records?'))return;
   deleteDoc(doc(fs,'staffPayAmt',id)).catch(()=>{});deleteDoc(doc(fs,'staffPay',id)).then(()=>{closeModal();logAct('Removed project payment record — '+d.projectTitle+' ('+sname(d.staffId)+')',{staffId:d.staffId,projectId:d.projectId,kind:'staffpay'})}).catch(x=>toast(nice(x)))};
+
+/* staff budget for one project (admin only; stored in the admin-only staffPayAmt collection) */
+const setBudget=pid=>{const p=db.projects.find(x=>x.id===pid);if(!p)return;
+  form('Staff budget — '+esc(p.title),[{k:'budget',l:'Total budget for staff & team cost on this project (₹)',t:'number'}],{budget:spBudget(pid)||''},async v=>{
+    const b=Math.max(0,+v.budget||0);await setDoc(doc(fs,'staffPayAmt','budget_'+pid),{total:b});
+    logAct('Staff budget set '+inr(b)+' — '+p.title,{projectId:pid,clientId:p.clientId,kind:'staffpay'});setTimeout(()=>projModal(pid),80)})};
+/* customise the expense categories (rename, add, remove) */
+function spCatsModal(){
+  const row=c=>`<div class="catrow" data-k="${esc(c[0])}"><input value="${esc(c[1])}" maxlength="30" placeholder="Category name" aria-label="Category name">${c[0]==='other'?'<span class="pill">Default</span>':'<button type="button" class="lnk bad" data-catdel aria-label="Remove category">✕</button>'}</div>`;
+  const{close}=popup('Staff expense categories',`<p class="hint" style="margin-top:8px">Rename, add or remove the categories used for staff expenses (e.g. Food, Hotel, Equipment rent). “Other” always stays. Old records of a removed category are counted under “Other”.</p><div class="cats-ed" id="catEd">${SPC.map(row).join('')}</div><button type="button" class="btn sm outline" id="catAdd">+ Add category</button>`,`<button type="button" class="btn outline" id="catReset">Reset to default</button><button type="button" class="btn outline" id="catX">Cancel</button><button type="button" class="btn btn-gold" id="catSave">Save</button>`);
+  const ed=$('#catEd');
+  ed.onclick=e=>{const b=e.target.closest('[data-catdel]');if(b)b.closest('.catrow').remove()};
+  $('#catAdd').onclick=()=>{if(ed.children.length>=12)return toast('Maximum 12 categories');ed.insertAdjacentHTML('beforeend',row(['c_'+Math.random().toString(36).slice(2,8),'']));ed.lastElementChild.querySelector('input').focus()};
+  $('#catX').onclick=close;
+  $('#catReset').onclick=()=>{if(!confirm('Reset to the default categories?'))return;setDoc(doc(fs,'config','spcats'),{list:SPC0.map(c=>({k:c[0],l:c[1]}))}).then(()=>{close();toast('Reset to default')}).catch(x=>toast(nice(x)))};
+  $('#catSave').onclick=async()=>{const list=[...ed.querySelectorAll('.catrow')].map(r=>({k:r.dataset.k,l:r.querySelector('input').value.trim()})).filter(c=>c.l);
+    if(!list.some(c=>c.k==='other'))list.push({k:'other',l:'Other'});
+    if(new Set(list.map(c=>c.l.toLowerCase())).size!==list.length)return toast('Category names must be different');
+    try{await setDoc(doc(fs,'config','spcats'),{list});logAct('Staff expense categories updated',{kind:'staffpay'});close();toast('Saved')}catch(x){toast(nice(x))}}
+}
 
 const myProfile=()=>{const s=db.studio||{};form('Studio profile (shown to clients)',[{k:'name',l:'Name',r:1},{k:'phone',l:'Contact / WhatsApp number',r:1},{k:'photo',l:'Photo',t:'img',max:320}],{name:s.name||me.name,phone:s.phone||'+91 88023 89087',photo:s.photo||me.photo||''},async d=>{
   await setDoc(doc(fs,'config','studio'),{name:d.name.trim(),phone:d.phone.trim(),photo:d.photo||''});await updateDoc(doc(fs,'admins',me.uid),{photo:d.photo||''});me.photo=d.photo||'';render()})};
@@ -600,19 +678,21 @@ function spModal(id,refresh){
   const b=$('#sppj');if(b)b.onclick=()=>projModal(d.projectId);
   wire();const nb=$('#modal .modal-b');if(nb)nb.scrollTop=sc;
 }
-/* one project: client money vs staff cost, per staff */
+/* one project: client money vs staff cost vs staff budget, per staff */
 function projModal(pid,refresh){
   const p=db.projects.find(x=>x.id===pid);if(!p)return;const old=$('#modal .modal-b'),sc=refresh&&old?old.scrollTop:0;
   const l=db.staffPay.filter(x=>x.projectId===pid),t=spTotals(l),cx=pay(p),cost=t.paid+t.spent,net=cx.paid-cost;
+  const bud=spBudget(pid),commit=l.reduce((n,d)=>{const x=spSum(d);return n+Math.max(x.total,x.paid)+x.spent},0),left=bud-commit,bpc=bud?Math.min(100,Math.round(commit/bud*100)):0;
   const cats=SPC.map(c=>[c[0],c[1],l.reduce((n,d)=>n+spSum(d).cats.find(z=>z[0]===c[0])[2],0)]),mx=Math.max(1,...cats.map(c=>c[2]));
   const body=`<p class="hint" style="margin-top:6px">${esc(ownerNames(p))} · ${esc(p.service||'')}</p>
+  ${bud?`<div class="budget ${left<0?'over':''}"><div class="bg-h"><b>${ico('wallet')} Staff budget</b><span>${left<0?'Over budget by '+inr(-left):inr(left)+' left'}</span></div><div class="bg-g"><div><small>Budget</small><b>${inr(bud)}</b></div><div><small>Committed</small><b>${inr(commit)}</b></div><div><small>${left<0?'Over by':'Left'}</small><b>${inr(Math.abs(left))}</b></div></div><div class="track"><i style="width:${bpc}%"></i></div><p class="hint" style="margin:8px 0 0">Committed = agreed amounts (or amount paid, if higher) + expenses.</p></div>`:`<p class="hint">No staff budget set for this project yet. Use “Staff budget” below to set one.</p>`}
   <div class="pm-grid"><div><small>Client billed</small><b>${inr(cx.total)}</b></div><div class="pg"><small>Client received</small><b>${inr(cx.paid)}</b></div><div><small>Staff agreed</small><b>${inr(t.total)}</b></div><div><small>Paid to staff</small><b>${inr(t.paid)}</b></div><div><small>Expenses</small><b>${inr(t.spent)}</b></div><div class="${net<0?'pd':'pg'}"><small>Net so far</small><b>${inr(net)}</b></div></div>
-  <div class="spcats"><div class="spc-h"><b>Spending by type</b><span>${inr(t.spent)}</span></div>${cats.map(c=>`<div class="bar-row sp-row"><span>${c[1]}</span><div class="track"><i style="width:${c[2]/mx*100}%"></i></div><b>${inr(c[2])}</b></div>`).join('')}</div>
+  <div class="spcats"><div class="spc-h"><b>Spending by type</b><span>${inr(t.spent)}</span></div>${cats.map(c=>`<div class="bar-row sp-row"><span>${esc(c[1])}</span><div class="track"><i style="width:${c[2]/mx*100}%"></i></div><b>${inr(c[2])}</b></div>`).join('')}</div>
   <h4 class="pm-h">Staff on this project <small>(tap to open)</small></h4><div class="lrows">${l.length?l.map(d=>{const x=spSum(d);return rowBtn('spm',d.id,esc(sname(d.staffId)),'Agreed '+inr(x.total)+' · Paid '+inr(x.paid)+' · Expenses '+inr(x.spent),x.total&&!x.due?'Settled':x.total?'Due '+inr(x.due):'—')}).join(''):empty('No staff added to this project yet.','user-tie')}</div>
   <p class="hint">Net so far = client received − (paid to staff + expenses).</p>`;
-  const{m,close}=popup(esc(p.title)+' — cost dashboard',body,`<button type="button" class="btn outline" id="pmadd">${ico('user-plus')} Add staff</button><button type="button" class="btn outline" id="pmpay">${ico('indian-rupee-sign')} Client payments</button><button type="button" class="btn btn-gold" id="pmx">Close</button>`);
-  m.dataset.pj=pid;$('#pmx').onclick=close;$('#pmadd').onclick=()=>assignProjStaff(pid);$('#pmpay').onclick=()=>termsModal(pid);
-  wire();const nb=$('#modal .modal-b'),_=0;if(nb)nb.scrollTop=sc;
+  const{m,close}=popup(esc(p.title)+' — cost dashboard',body,`<button type="button" class="btn outline" id="pmbud">${ico('sliders')} Staff budget</button><button type="button" class="btn outline" id="pmadd">${ico('user-plus')} Add staff</button><button type="button" class="btn outline" id="pmpay">${ico('indian-rupee-sign')} Client payments</button><button type="button" class="btn btn-gold" id="pmx">Close</button>`);
+  m.dataset.pj=pid;$('#pmx').onclick=close;$('#pmbud').onclick=()=>setBudget(pid);$('#pmadd').onclick=()=>assignProjStaff(pid);$('#pmpay').onclick=()=>termsModal(pid);
+  wire();const nb=$('#modal .modal-b');if(nb)nb.scrollTop=sc;
 }
 const newEntry=(kind,amt,date,note)=>({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),kind,amount:amt,date,note:(note||'').trim(),by:me.uid,byName:me.name,byRole:roleLabel(),at:Date.now()});
 /* any payment / expense for a staff member — with or without a project (travel, photography, fee ...) */
@@ -634,10 +714,18 @@ const assignProjStaff=pid=>{const p=db.projects.find(x=>x.id===pid);if(!p)return
     logAct('Project payment set '+inr(+v.total||0)+' — '+p.title+' → '+s.name,{staffId:s.id,projectId:pid,kind:'staffpay'});setTimeout(()=>projModal(pid),80)})};
 /* flat ledger of every payment / expense, filterable by type; each row opens its dashboard */
 let lf='';
-const LF=[['','All'],['paid','Payments'],...SPC.map(c=>[c[0],c[1]])];
+const LF=()=>[['','All'],['paid','Payments'],...SPC];
 function ledger(l){
   const all=l.flatMap(d=>(d.entries||[]).map(e=>({e,d}))).filter(r=>!lf||r.e.kind===lf).sort((a,b)=>(b.e.date||'').localeCompare(a.e.date||'')||(b.e.at||0)-(a.e.at||0)),sum=all.reduce((n,r)=>n+(+r.e.amount||0),0);
-  return`<div class="panel"><div class="lg-h"><h3>Payment ledger</h3><span class="pill ok">${all.length} entr${all.length===1?'y':'ies'} · ${inr(sum)}</span></div><div class="chips">${LF.map(c=>`<button type="button" class="chip ${lf===c[0]?'on':''}" data-lf="${c[0]}">${c[1]}</button>`).join('')}</div>${all.length?`<div class="table-wrap"><table class="mini splt lgt"><thead><tr><th>Date</th><th>Type</th><th>Project</th><th>Amount</th><th>Updated by</th></tr></thead><tbody>${all.map(r=>`<tr class="clk" data-spm="${r.d.id}"><td>${esc(r.e.date||'')}</td><td>${esc(spLbl(r.e.kind))}${r.e.note?`<br><small>${esc(r.e.note)}</small>`:''}</td><td>${esc(r.d.projectTitle||'Separate')}</td><td><b>${inr(r.e.amount)}</b></td><td>${esc(r.e.byName||'—')}<br><small>${fmtAt(r.e.at)}</small></td></tr>`).join('')}</tbody></table></div>`:empty('No entries for this filter.','receipt')}</div>`}
+  return`<div class="panel"><div class="lg-h"><h3>Payment ledger</h3><span class="pill ok">${all.length} entr${all.length===1?'y':'ies'} · ${inr(sum)}</span></div><div class="chips">${LF().map(c=>`<button type="button" class="chip ${lf===c[0]?'on':''}" data-lf="${c[0]}">${esc(c[1])}</button>`).join('')}</div>${all.length?`<div class="table-wrap"><table class="mini splt lgt"><thead><tr><th>Date</th><th>Type</th><th>Project</th><th>Amount</th><th>Updated by</th></tr></thead><tbody>${all.map(r=>`<tr class="clk" data-spm="${r.d.id}"><td>${esc(r.e.date||'')}</td><td>${esc(spLbl(r.e.kind))}${r.e.note?`<br><small>${esc(r.e.note)}</small>`:''}</td><td>${esc(r.d.projectTitle||'Separate')}</td><td><b>${inr(r.e.amount)}</b></td><td>${esc(r.e.byName||'—')}<br><small>${fmtAt(r.e.at)}</small></td></tr>`).join('')}</tbody></table></div>`:empty('No entries for this filter.','receipt')}</div>`}
+
+/* ---------- login activity (owner only): who logged in, where, on which device + remote logout ---------- */
+let sesF='';
+const SES_END={owner:'Logged out by you',self:'Logged out by user','new-login':'Replaced by newer login'};
+const placeOf=s=>[s.city,s.region,s.country].filter(Boolean).join(', ')||'Location unavailable';
+const forceLogout=id=>{const s=db.sessions.find(x=>x.id===id);if(!s||s.status!=='active')return;
+  if(!confirm('Log out '+s.name+' from this device ('+(s.device||'unknown')+')? They will be signed out immediately.'))return;
+  updateDoc(doc(fs,'sessions',id),{status:'ended',endedAt:Date.now(),endedBy:'owner'}).then(()=>{toast(s.name+' has been logged out');logAct('Logged out '+s.name+' ('+(s.device||'device')+', '+placeOf(s)+') remotely',{kind:'session'})}).catch(x=>toast(nice(x)))};
 
 function wire(){
   const on=(a,fn)=>document.querySelectorAll(`[data-${a}]`).forEach(b=>b.onclick=e=>{e.preventDefault();fn(b.dataset[a])});
@@ -651,7 +739,8 @@ function wire(){
   on('so',id=>{sid=id;lf='';go('staffp')});on('se',id=>editStaff(S(id)));on('sd',id=>delStaff(S(id)));on('sw',id=>shareLogin(S(id),db.ssecrets[id],1));
   on('rr',id=>replyReq(R(id)));on('rd',id=>{const r=R(id);updateDoc(doc(fs,'staffRequests',id),{status:r.status==='done'?'open':'done'}).catch(x=>toast(nice(x)))});on('rx',id=>confirm('Delete this message?')&&deleteDoc(doc(fs,'staffRequests',id)).catch(x=>toast(nice(x))));
   on('cp',t=>copyText(t));on('pt',id=>termsModal(id));
-  on('spx',v=>{const[i,m]=v.split('|');addSpEntry(i,m,inSp())});on('spd',delSpEntry);on('spe',id=>editSp(id,inSp()));on('spr',delSp);on('kpi',kpiOpen);on('bar',barOpen);on('spm',id=>spModal(id));on('pcm',id=>projModal(id));on('cgo',id=>{closeModal();cid=id;go('client')});on('lf',v=>{lf=v;render()});
+  on('spx',v=>{const[i,m]=v.split('|');addSpEntry(i,m,inSp())});on('spd',delSpEntry);on('spn',editSpEntry);on('spe',id=>editSp(id,inSp()));on('spr',delSp);on('kpi',kpiOpen);on('bar',barOpen);on('spm',id=>spModal(id));on('pcm',id=>projModal(id));on('cgo',id=>{closeModal();cid=id;go('client')});on('lf',v=>{lf=v;render()});
+  on('sf',v=>{sesF=v;render()});on('sl',forceLogout);
   on('rp',id=>{const t=document.querySelector(`[data-pwcell="${id}"]`),s=t.dataset.shown==='1';t.textContent=s?'••••••':(db.secrets[id]||db.ssecrets[id]||'—');t.dataset.shown=s?'0':'1'});
   on('go',v=>go(v));
   on('copy',copyTip);on('de',id=>editDeliv(db.deliveries.find(x=>x.id===id)));on('dd',delDeliv);
@@ -660,14 +749,14 @@ function wire(){
 }
 
 /* ---------- shell (sidebar + hamburger) shared by admin, staff and client ---------- */
-const ADMIN_NAV=[['home','Dashboard','chart-pie'],['projects','Projects','camera-retro'],['events','Events','calendar-days'],['clients','Clients','users'],['staff','Staff','user-tie'],['spay','Staff Payments','wallet'],['activity','Activity log','clock-rotate-left']];
+const ADMIN_NAV=[['home','Dashboard','chart-pie'],['projects','Projects','camera-retro'],['events','Events','calendar-days'],['clients','Clients','users'],['staff','Staff','user-tie'],['spay','Staff Payments','wallet'],['activity','Activity log','clock-rotate-left'],['sessions','Login activity','shield-halved']];
 const CLIENT_NAV=[['home','Overview','house'],['projects','My Projects','camera-retro'],['events','My Events','calendar-days'],['payments','Payments','indian-rupee-sign'],['delivery','Photos & Videos','photo-film']];
 const STAFF_NAV=[['home','My Work','briefcase'],['events','All My Events','calendar-days'],['pay','My Payments','wallet'],['contact','Message / Request','message']];
-const TITLES={home:'Dashboard',projects:'Projects',events:'Events',clients:'Clients',client:'Client',staff:'Staff',staffp:'Staff',spay:'Staff Payments',activity:'Activity log',pay:'My Payments',payments:'Payments',delivery:'Photos & Videos',contact:'Message admin'};
+const TITLES={home:'Dashboard',projects:'Projects',events:'Events',clients:'Clients',client:'Client',staff:'Staff',staffp:'Staff',spay:'Staff Payments',activity:'Activity log',sessions:'Login activity',pay:'My Payments',payments:'Payments',delivery:'Photos & Videos',contact:'Message admin'};
 function go(v){view=v;navOpen=false;window.scrollTo({top:0,behavior:'instant'});render()}
 function setNav(o){navOpen=o;$('#side')?.classList.toggle('open',o);$('#scrim')?.classList.toggle('show',o);const t=$('#sideToggle');if(t){t.classList.toggle('active',o);t.setAttribute('aria-expanded',String(o))}document.body.classList.toggle('side-open',o)}
 function shell(){
-  const R=me.role,adm=R==='admin',nav=adm?ADMIN_NAV.filter(n=>!(me.full&&n[0]==='activity')):R==='staff'?STAFF_NAV:CLIENT_NAV,cur=view==='client'?'clients':view==='staffp'?'staff':view,ph=adm?me.photo:(db.self||{}).photo;
+  const R=me.role,adm=R==='admin',nav=adm?ADMIN_NAV.filter(n=>!(me.full&&(n[0]==='activity'||n[0]==='sessions'))):R==='staff'?STAFF_NAV:CLIENT_NAV,cur=view==='client'?'clients':view==='staffp'?'staff':view,ph=adm?me.photo:(db.self||{}).photo;
   const label=adm?(me.full?'Full access · '+esc(me.title||'Staff'):'Admin console'):R==='staff'?((db.self||{}).role||'Staff')+' portal':'Client portal';
   const title=view==='home'?(adm?'Dashboard':R==='staff'?'My work':'Overview'):TITLES[view]||'';
   const openReq=adm?db.reqs.filter(r=>r.status!=='done').length:0;
@@ -676,16 +765,16 @@ function shell(){
   <div class="side-foot"><a href="index.html">${ico('globe')}<span>View website</span></a>${adm?'':`<a href="${WA}" target="_blank" rel="noopener">${ico('whatsapp','brands')}<span>Need help? WhatsApp</span></a>`}<button id="lo">${ico('right-from-bracket')}<span>Logout</span></button></div></aside>
   <div class="scrim ${navOpen?'show':''}" id="scrim"></div>
   <div class="pcol"><div class="pbar"><button class="pbar-toggle ${navOpen?'active':''}" id="sideToggle" aria-label="Open portal menu" aria-expanded="${navOpen}"><span></span><span></span><span></span></button><div class="pbar-title"><small>${adm?'Admin':R==='staff'?'Staff portal':'Client portal'}</small><b>${title}</b></div><div class="pbar-user">${av(me.name,ph,'sm')}<span class="pbar-name">${esc(me.name)}</span></div></div><main id="main" class="pmain"></main></div></div>`;
-  $('#sideToggle').onclick=()=>setNav(!navOpen);$('#scrim').onclick=()=>setNav(false);$('#sideClose').onclick=()=>setNav(false);$('#lo').onclick=()=>signOut(auth);
+  $('#sideToggle').onclick=()=>setNav(!navOpen);$('#scrim').onclick=()=>setNav(false);$('#sideClose').onclick=()=>setNav(false);$('#lo').onclick=logout;
   const mp=$('#myPh');if(mp)mp.onclick=myProfile;
   document.body.classList.toggle('side-open',navOpen);
 }
 
 /* ---------- admin views ---------- */
 function adminView(){
-  if(me.full&&view==='activity')view='home';
+  if(me.full&&(view==='activity'||view==='sessions'))view='home';
   shell();
-  ({home,projects,events,clients,client:clientPage,staff:staffList,staffp:staffPage,spay:staffPayView,activity:activityView})[view]();wire();
+  ({home,projects,events,clients,client:clientPage,staff:staffList,staffp:staffPage,spay:staffPayView,activity:activityView,sessions:sessionsView})[view]();wire();
 }
 function home(){
   const t=tot(db.projects),td=todayS(),ym=td.slice(0,7);
@@ -812,25 +901,38 @@ function staffPage(){
   <div class="panel"><h3>Staff details</h3><div class="kvs">${kv('Login number',s.phone)}${kv('Password',db.ssecrets[s.id])}${kv('Alternate / WhatsApp',s.altPhone)}${kv('Role',s.role)}${kv('Access',s.access==='full'?'Full access':'Limited')}${me.full?'':kv('Private note',db.notes[s.id])}</div>
   <div class="row-actions mt"><button class="btn sm outline" data-cp="${esc(s.phone)}">${ico('copy','regular')} Copy number</button>${me.full?'':`<button class="btn sm outline" data-cp="${esc(db.ssecrets[s.id]||'')}">${ico('copy','regular')} Copy password</button>`}</div></div>
   ${heading('Projects this person can see')}<div class="panel">${ps.length?`<table class="mini">${ps.map(p=>`<tr><td><b>${esc(p.title)}</b></td><td class="r">${esc(ownerNames(p))}</td></tr>`).join('')}</table>`:empty('No projects assigned. Use “Edit / access” to choose projects.','camera-retro')}</div>
-  ${heading('Payment dashboard',`<div class="row-actions"><button class="btn sm btn-gold" id="asa">${ico('plus')} Add payment / expense</button><button class="btn sm outline" id="asp">${ico('file-invoice')} Add project amount</button></div>`)}${spStats(spTotals(sp),s.id)}${ledger(sp,1)}${heading('Project-wise payments')}${cards(sp,d=>spCard(d,1),'No project payments yet. Use “Add project payment”, choose a project and the agreed amount; then add payments and expenses (team, editing, travelling, other).','wallet')}
+  ${heading('Payment dashboard',`<div class="row-actions"><button class="btn sm btn-gold" id="asa">${ico('plus')} Add payment / expense</button><button class="btn sm outline" id="asp">${ico('file-invoice')} Add project amount</button><button class="btn sm outline" id="scat">${ico('sliders')} Categories</button></div>`)}${spStats(spTotals(sp),s.id)}${ledger(sp,1)}${heading('Project-wise payments')}${cards(sp,d=>spCard(d,1),'No project payments yet. Use “Add project payment”, choose a project and the agreed amount; then add payments and expenses (team, editing, travelling, other).','wallet')}
   ${heading('Events they can see')}${cards(es,e=>evCard(e,1),'No events in the assigned projects yet.','calendar-days')}
   ${heading('Messages from '+esc(s.name))}${rq.length?`<div class="cards">${rq.map(r=>reqCard(r,1)).join('')}</div>`:empty('No messages yet.','message')}
   ${me.full?'':heading('Activity of '+esc(s.name))+`<div class="panel">${actList(40,a=>a.staffId===s.id||a.by===s.id)}</div>`}`;
-  const asp=$('#asp');if(asp)asp.onclick=()=>assignSp(s.id);const asa=$('#asa');if(asa)asa.onclick=()=>addSpAny(s.id);
+  const asp=$('#asp');if(asp)asp.onclick=()=>assignSp(s.id);const asa=$('#asa');if(asa)asa.onclick=()=>addSpAny(s.id);const scat=$('#scat');if(scat)scat.onclick=spCatsModal;
 }
 
 /* ---- staff payments overview (admin): every staff, every project ---- */
 function staffPayView(){
   const rows=[...db.staff].sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(s=>{const l=db.staffPay.filter(x=>x.staffId===s.id);return{s,n:l.length,...spTotals(l)}});
   const g=spTotals(db.staffPay),pr={};
-  db.staffPay.forEach(d=>{const k=d.projectId,x=spSum(d),r=pr[k]||(pr[k]={t:d.projectTitle||pname(k),total:0,paid:0,due:0,spent:0,n:0,id:k,c:{team:0,editing:0,travel:0,photography:0,other:0}});r.total+=x.total;r.paid+=x.paid;r.due+=x.due;r.spent+=x.spent;r.n++;x.cats.forEach(c=>r.c[c[0]]+=c[2])});
+  db.staffPay.forEach(d=>{const k=d.projectId,x=spSum(d),r=pr[k]||(pr[k]={t:d.projectTitle||pname(k),total:0,paid:0,due:0,spent:0,n:0,id:k,budget:spBudget(k),c:Object.fromEntries(SPC.map(c=>[c[0],0]))});r.total+=x.total;r.paid+=x.paid;r.due+=x.due;r.spent+=x.spent;r.n++;x.cats.forEach(c=>r.c[c[0]]+=c[2])});
   const pl=Object.values(pr).sort((a,b)=>b.spent-a.spent);
-  $('#main').innerHTML=`<div class="top"><div><p class="eyebrow">Team accounts</p><h1>Staff payments</h1></div></div>${spStats(g)}
+  $('#main').innerHTML=`<div class="top"><div><p class="eyebrow">Team accounts</p><h1>Staff payments</h1></div><button class="btn btn-gold sm" id="spcat">${ico('sliders')} Customize categories</button></div>${spStats(g)}
   ${heading('Staff-wise')}<div class="panel flush">${rows.length?`<div class="table-wrap"><table><thead><tr><th>Staff</th><th>Projects</th><th>Agreed</th><th>Paid</th><th>Pending</th><th>Expenses</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td><a href="#" data-so="${r.s.id}"><b>${esc(r.s.name)}</b></a><br><small>${esc(r.s.role||'Staff')}</small></td><td>${r.n}</td><td>${inr(r.total)}</td><td>${inr(r.paid)}</td><td>${r.due?pill(inr(r.due),'warn'):pill('Clear','ok')}</td><td>${inr(r.spent)}</td><td><div class="row-actions">${btn('so',r.s.id,'Open payments','wallet')}</div></td></tr>`).join('')}</tbody></table></div>`:empty('No staff yet. Add staff first, then add project payments inside each staff page.','user-tie')}</div>
-  ${heading('Project-wise cost')}<div class="panel flush">${pl.length?`<div class="table-wrap"><table><thead><tr><th>Project</th><th>Staff</th><th>Agreed</th><th>Paid</th><th>Pending</th><th>Team</th><th>Editing</th><th>Travel</th><th>Photography</th><th>Other</th></tr></thead><tbody>${pl.map(r=>`<tr><td>${r.id?`<a href="#" data-pcm="${r.id}"><b>${esc(r.t)}</b></a>`:`<b>${esc(r.t)}</b>`}</td><td>${r.n}</td><td>${inr(r.total)}</td><td>${inr(r.paid)}</td><td>${inr(r.due)}</td><td>${inr(r.c.team)}</td><td>${inr(r.c.editing)}</td><td>${inr(r.c.travel)}</td><td>${inr(r.c.photography)}</td><td>${inr(r.c.other)}</td></tr>`).join('')}</tbody></table></div>`:empty('No project payments yet.','wallet')}</div>`;
+  ${heading('Project-wise cost &amp; staff budget')}<div class="panel flush">${pl.length?`<div class="table-wrap"><table><thead><tr><th>Project</th><th>Staff</th><th>Budget</th><th>Agreed</th><th>Paid</th><th>Pending</th>${SPC.map(c=>`<th>${esc(c[1])}</th>`).join('')}</tr></thead><tbody>${pl.map(r=>`<tr><td>${r.id?`<a href="#" data-pcm="${r.id}"><b>${esc(r.t)}</b></a>`:`<b>${esc(r.t)}</b>`}</td><td>${r.n}</td><td>${r.id?(r.budget?inr(r.budget):`<button class="lnk" data-pcm="${r.id}">Set</button>`):'—'}</td><td>${inr(r.total)}</td><td>${inr(r.paid)}</td><td>${inr(r.due)}</td>${SPC.map(c=>`<td>${inr(r.c[c[0]])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:empty('No project payments yet.','wallet')}</div>`;
+  const sc=$('#spcat');if(sc)sc.onclick=spCatsModal;
 }
 function activityView(){
   $('#main').innerHTML=`<div class="top"><div><p class="eyebrow">Record</p><h1>Activity log</h1></div></div><p class="fcount">Every change by admin, full-access staff and staff — with who did it and when. Records cannot be edited.</p><div class="panel">${actList(400)}</div>`;
+}
+/* ---- login activity (owner only) ---- */
+function sessionsView(){
+  const all=db.sessions,act=all.filter(s=>s.status==='active'),old=all.filter(s=>s.status!=='active'),now=Date.now(),online=act.filter(s=>now-(s.lastSeen||0)<5*60*1000);
+  const list=sesF==='active'?act:sesF==='ended'?old:all;
+  const row=s=>{const on=s.status==='active',here=s.id===curSes,live=on&&now-(s.lastSeen||0)<5*60*1000;
+    return`<tr><td><b>${esc(s.name)}</b><br><small>${esc(s.role||'')}</small></td><td>${fmtAt(s.loginAt)}</td><td>${on?(live?pill('Online now','ok'):`<small>Seen ${fmtAt(s.lastSeen)}</small>`):`<small>Out: ${s.endedAt?fmtAt(s.endedAt):'—'}</small>`}</td><td>${esc(placeOf(s))}${s.ip?`<br><small>IP ${esc(s.ip)}${s.isp?' · '+esc(s.isp):''}</small>`:''}${s.lat!=null&&s.lon!=null?`<br><a class="lnk" href="https://www.google.com/maps?q=${s.lat},${s.lon}" target="_blank" rel="noopener">${ico('location-dot')} Map</a>`:''}</td><td>${esc(s.device||'—')}</td><td>${on?pill('Active','ok'):pill(SES_END[s.endedBy]||'Logged out','')}</td><td class="nw">${on?(here?pill('This device','dark'):btn('sl',s.id,'Log out','right-from-bracket')):''}</td></tr>`};
+  $('#main').innerHTML=`<div class="top"><div><p class="eyebrow">Security</p><h1>Login activity</h1></div></div>
+  <div class="stats s4">${stat('Active logins',act.length,1,'user-check')}${stat('Online now',online.length,0,'signal')}${stat('People logged in',new Set(act.map(s=>s.uid)).size,0,'users')}${stat('Logged out (history)',old.length,0,'right-from-bracket')}</div>
+  <p class="fcount">Logins never expire by themselves. A login ends only when the person logs out, or when you log that device out here. Only active logins show the “Log out” button. Location is approximate (from the IP address, usually city level).</p>
+  <div class="chips">${[['','All'],['active','Active'],['ended','Logged out']].map(c=>`<button type="button" class="chip ${sesF===c[0]?'on':''}" data-sf="${c[0]}">${c[1]}</button>`).join('')}</div>
+  <div class="panel flush">${list.length?`<div class="table-wrap"><table><thead><tr><th>Person</th><th>Login time</th><th>Last active</th><th>Location</th><th>Device</th><th>Status</th><th></th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>`:empty('No logins recorded yet. They appear here from the next login onwards.','shield-halved')}</div>`;
 }
 
 /* ---------- staff portal: assigned events only, no prices, no client contact ---------- */
@@ -858,7 +960,7 @@ function staffView(){
 function verifyView(){
   const c=db.self;
   $('#app').innerHTML=`<section class="auth"><div class="auth-art"><div class="auth-art-in"><p class="eyebrow">One-time check</p><h1>Confirm it's <em>really you.</em></h1><p class="lead">Verify once with your Google account. This makes sure the login is only used by you.</p></div></div><div class="auth-form"><div class="card-auth"><p class="eyebrow">Step 1 of 1</p><h2>Verify your account</h2><p class="mt-s">Mobile: <b>${esc(c.phone)}</b></p><div class="err" id="err" role="alert"></div><button class="btn btn-gold full" id="gv">${ico('google','brands')}&nbsp; Verify with Google</button><p class="hint">We never see your Google password. Only your email is confirmed.</p><p class="hint"><button class="lnk" id="lo">${ico('right-from-bracket')} Logout</button></p></div></div></section>`;
-  $('#lo').onclick=()=>signOut(auth);
+  $('#lo').onclick=logout;
   $('#gv').onclick=async()=>{const u=auth.currentUser,pr=new GoogleAuthProvider();
     try{const linked=u.providerData.some(p=>p.providerId==='google.com');
       const r=linked?await reauthenticateWithPopup(u,pr):await linkWithPopup(u,pr);
@@ -931,14 +1033,15 @@ const clientsSheet=l=>{const h=['Name','Mobile (login)','Alternate / WhatsApp','
 /* staff */
 const staffSheet=()=>{const h=['Name','Role','Mobile (login)','Alternate / WhatsApp','Access','Login','Projects assigned','Agreed ₹','Paid ₹','Pending ₹','Expenses ₹'];
   return{name:'Staff',head:h,rows:[...db.staff].sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(s=>{const t=spTotals(db.staffPay.filter(x=>x.staffId===s.id));return[s.name,s.role||'Staff',s.phone,s.altPhone||'',s.access==='full'?'Full access':'Limited',s.active===false?'Paused':'Allowed',(s.projectIds||[]).filter(id=>db.projects.some(p=>p.id===id)).length,t.total,t.paid,t.due,t.spent]}),sum:ix(h,['Agreed ₹','Paid ₹','Pending ₹','Expenses ₹'])}};
-const spProjSheet=(l,withStaff)=>{const h=[...(withStaff?['Staff']:[]),'Project','Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹','Total expenses ₹'];
-  return{name:'Project-wise payments',head:h,rows:l.map(d=>{const x=spSum(d);return[...(withStaff?[sname(d.staffId)]:[]),d.projectTitle||'Separate payments',x.total,x.paid,x.due,...x.cats.map(c=>c[2]),x.spent]}),sum:ix(h,['Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹','Total expenses ₹'])}};
+const spProjSheet=(l,withStaff)=>{const cn=SPC.map(c=>c[1]+' ₹'),h=[...(withStaff?['Staff']:[]),'Project','Agreed ₹','Paid ₹','Pending ₹',...cn,'Total expenses ₹'];
+  return{name:'Project-wise payments',head:h,rows:l.map(d=>{const x=spSum(d);return[...(withStaff?[sname(d.staffId)]:[]),d.projectTitle||'Separate payments',x.total,x.paid,x.due,...x.cats.map(c=>c[2]),x.spent]}),sum:ix(h,['Agreed ₹','Paid ₹','Pending ₹',...cn,'Total expenses ₹'])}};
 const spLedgerSheet=(l,withStaff)=>{const h=['Date','Type',...(withStaff?['Staff']:[]),'Project','Amount ₹','Note','Updated by','Role','Updated at'];
   return{name:'Payment ledger',head:h,rows:l.flatMap(d=>(d.entries||[]).map(e=>({e,d}))).sort((a,b)=>(b.e.date||'').localeCompare(a.e.date||'')).map(({e,d})=>[dt(e.date),spLbl(e.kind),...(withStaff?[sname(d.staffId)]:[]),d.projectTitle||'Separate payments',+e.amount||0,e.note||'',e.byName||'',e.byRole||'',fmtAt(e.at)]),sum:ix(h,['Amount ₹'])}};
-const spCostSheet=()=>{const pr={};db.staffPay.forEach(d=>{const k=d.projectId||'general',x=spSum(d),r=pr[k]||(pr[k]={t:d.projectTitle||pname(k),n:0,total:0,paid:0,due:0,c:[0,0,0,0,0]});r.n++;r.total+=x.total;r.paid+=x.paid;r.due+=x.due;x.cats.forEach((c,i)=>r.c[i]+=c[2])});
-  const h=['Project','Staff count','Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹'];
-  return{name:'Project-wise cost',head:h,rows:Object.values(pr).map(r=>[r.t,r.n,r.total,r.paid,r.due,...r.c]),sum:ix(h,['Agreed ₹','Paid ₹','Pending ₹','Team ₹','Editing ₹','Travelling ₹','Photography ₹','Other ₹'])}};
+const spCostSheet=()=>{const pr={};db.staffPay.forEach(d=>{const k=d.projectId||'general',x=spSum(d),r=pr[k]||(pr[k]={t:d.projectTitle||pname(k),n:0,total:0,paid:0,due:0,budget:d.projectId?spBudget(d.projectId):0,c:SPC.map(()=>0)});r.n++;r.total+=x.total;r.paid+=x.paid;r.due+=x.due;x.cats.forEach((c,i)=>r.c[i]+=c[2])});
+  const cn=SPC.map(c=>c[1]+' ₹'),h=['Project','Staff count','Staff budget ₹','Agreed ₹','Paid ₹','Pending ₹',...cn];
+  return{name:'Project-wise cost',head:h,rows:Object.values(pr).map(r=>[r.t,r.n,r.budget,r.total,r.paid,r.due,...r.c]),sum:ix(h,['Staff budget ₹','Agreed ₹','Paid ₹','Pending ₹',...cn])}};
 const actSheet=()=>({name:'Activity log',head:['Date & time','By','Role','Activity'],rows:[...db.activity].sort((a,b)=>(b.at||0)-(a.at||0)).map(a=>[fmtAt(a.at),a.byName||'',a.role||'',a.text||''])});
+const sessSheet=()=>({name:'Login activity',head:['Person','Role','Login time','Last active','Status','Logged out at','Location','IP','Device'],rows:[...db.sessions].sort((a,b)=>(b.loginAt||0)-(a.loginAt||0)).map(s=>[s.name||'',s.role||'',fmtAt(s.loginAt),fmtAt(s.lastSeen),s.status==='active'?'Active':(SES_END[s.endedBy]||'Logged out'),s.endedAt?fmtAt(s.endedAt):'',placeOf(s),s.ip||'',s.device||''])});
 
 async function exportXl(key){
   try{
@@ -959,16 +1062,17 @@ async function exportXl(key){
     else if(key==='mypay'){const l=db.staffPay,h=['Project','Received from studio ₹','Expenses added ₹'];
       S=[{name:'Project-wise',head:h,rows:l.map(d=>{const x=spSum(d);return[d.projectTitle||'Separate payments',x.paid,x.spent]}),sum:[1,2]},spLedgerSheet(l,false)];file=f('My payments')}
     else if(key==='activity'){if(me.full)return;S=[actSheet()];file=f('Activity log')}
-    else if(key==='all'){S=[clientsSheet(db.clients),...projSheets(db.projects,1),evSheet([...db.events].sort(evSort),1),staffSheet(),spProjSheet(db.staffPay,true),spLedgerSheet(db.staffPay,true)];if(!me.full)S.push(actSheet());file=f('Shubham Production - Full report')}
+    else if(key==='sessions'){if(me.full)return;S=[sessSheet()];file=f('Login activity')}
+    else if(key==='all'){S=[clientsSheet(db.clients),...projSheets(db.projects,1),evSheet([...db.events].sort(evSort),1),staffSheet(),spProjSheet(db.staffPay,true),spLedgerSheet(db.staffPay,true)];if(!me.full){S.push(actSheet());S.push(sessSheet())}file=f('Shubham Production - Full report')}
     else return;
     await xl(file,S);toast('Excel downloaded')
   }catch(x){toast(nice(x))}
 }
 function addXl(){
   if(!me)return;const adm=me.role==='admin';
-  const k=adm?{home:'all',projects:'projects',events:'events',clients:'clients',client:'client',staff:'staff',staffp:'staffp',spay:'spay',activity:'activity'}[view]:me.role==='staff'?{events:'events',pay:'mypay'}[view]:{projects:'projects',events:'events',payments:'payments'}[view];
+  const k=adm?{home:'all',projects:'projects',events:'events',clients:'clients',client:'client',staff:'staff',staffp:'staffp',spay:'spay',activity:'activity',sessions:'sessions'}[view]:me.role==='staff'?{events:'events',pay:'mypay'}[view]:{projects:'projects',events:'events',payments:'payments'}[view];
   const t=document.querySelector('#main .top');if(!k||!t||t.querySelector('[data-xlb]'))return;
-  if(k==='activity'&&me.full)return;
+  if((k==='activity'||k==='sessions')&&me.full)return;
   const b=document.createElement('button');b.type='button';b.className='btn sm outline';b.setAttribute('data-xlb','1');b.innerHTML=ico('file-excel')+' Excel';b.onclick=()=>exportXl(k);
   const h=t.querySelector('.row-actions,.filter');h?h.prepend(b):t.appendChild(b)}
 
